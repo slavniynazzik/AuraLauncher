@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@aura/shared": ["packages/shared/src/index.ts"],
+      "@aura/downloader": ["packages/downloader/src/index.ts"],
+      "@aura/minecraft-core": ["packages/minecraft-core/src/index.ts"],
+      "@aura/java": ["packages/java/src/index.ts"],
+      "@aura/authlib": ["packages/authlib/src/index.ts"],
+      "@aura/auth": ["packages/auth/src/index.ts"],
+      "@aura/mock-backend": ["packages/mock-backend/src/index.ts"]
+    }
+  }
+}

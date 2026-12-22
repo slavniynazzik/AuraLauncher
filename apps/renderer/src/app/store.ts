@@ -1,0 +1,240 @@
+import { reactive } from 'vue';
+import {
+  IDLE_LAUNCH_STATE,
+  type BackendMode,
+  type LaunchState,
+  type LauncherConfig,
+  type LogLine,
+  type NewsItem,
+  type Profile,
+  type ServerInfo,
+  type Settings,
+  type Stats,
+} from '@aura/shared';
+
+export type PageId = 'home' | 'news' | 'downloads' | 'settings';
+
+export interface Toast {
+  id: number;
+  text: string;
+  tone: 'ok' | 'error';
+}
+
+export interface AppState {
+  ready: boolean;
+  bootError: string;
+  page: PageId;
+  profile: Profile | null;
+  mode: BackendMode;
+  server: ServerInfo | null;
+  news: NewsItem[];
+  config: LauncherConfig;
+  settings: Settings;
+  stats: Stats;
+  launch: LaunchState;
+  logs: LogLine[];
+  appVersion: string;
+  dataDir: string;
+  cacheDir: string;
+  loginPending: boolean;
+  loginError: string;
+  loggingOut: boolean;
+  serverRefreshing: boolean;
+  settingsSaving: boolean;
+  settingsError: string;
+  searchQuery: string;
+  activeNewsId: string | null;
+  toast: Toast | null;
+  maximized: boolean;
+}
+
+export const state = reactive<AppState>({
+  ready: false,
+  bootError: '',
+  page: 'home',
+  profile: null,
+  mode: 'demo',
+  server: null,
+  news: [],
+  config: { version: '1.21.11', javaMajor: 21, memoryMb: 4096 },
+  settings: { memoryMb: 4096, apiBaseUrl: '', javaPath: '', minimizeOnLaunch: true },
+  stats: { totalSeconds: 0, sessions: 0, daily: {} },
+  launch: { ...IDLE_LAUNCH_STATE },
+  logs: [],
+  appVersion: '0.1.0',
+  dataDir: '',
+  cacheDir: '',
+  loginPending: false,
+  loginError: '',
+  loggingOut: false,
+  serverRefreshing: false,
+  settingsSaving: false,
+  settingsError: '',
+  searchQuery: '',
+  activeNewsId: null,
+  toast: null,
+  maximized: false,
+});
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function showToast(text: string, tone: Toast['tone'] = 'ok'): void {
+  const id = Date.now();
+  state.toast = { id, text, tone };
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    if (state.toast?.id === id) state.toast = null;
+  }, 3600);
+}
+
+/** Electron prefixes invoke errors with "Error invoking remote method 'x': Error: ". */
+export function cleanError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? 'Неизвестная ошибка');
+  return raw
+    .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+    .replace(/^Error:\s*/i, '')
+    .trim();
+}
+
+export async function initApp(): Promise<void> {
+  const aura = window.aura;
+  if (!aura) {
+    state.bootError = 'Мост Electron недоступен. Запустите приложение через AuraLauncher.';
+    return;
+  }
+
+  aura.onLaunchEvent((launch) => {
+    state.launch = launch;
+  });
+  aura.onLog((line) => {
+    state.logs.push(line);
+    if (state.logs.length > 400) state.logs.splice(0, state.logs.length - 400);
+  });
+  aura.onServerEvent(({ server, news }) => {
+    state.server = server;
+    state.news = news;
+  });
+  aura.onStats((stats) => {
+    state.stats = stats;
+  });
+  aura.onWindowMaximized((maximized) => {
+    state.maximized = maximized;
+  });
+
+  try {
+    const data = await aura.bootstrap();
+    state.profile = data.profile;
+    state.mode = data.mode;
+    state.server = data.server;
+    state.news = data.news;
+    state.config = data.config;
+    state.settings = data.settings;
+    state.stats = data.stats;
+    state.launch = data.launch;
+    state.logs = data.logs.slice(-400);
+    state.appVersion = data.appVersion;
+    state.dataDir = data.dataDir;
+    state.cacheDir = data.cacheDir;
+    state.maximized = await aura.windowIsMaximized().catch(() => false);
+    state.ready = true;
+  } catch (error) {
+    state.bootError = cleanError(error);
+  }
+}
+
+export function setPage(page: PageId): void {
+  state.page = page;
+  if (page !== 'news') state.searchQuery = '';
+}
+
+export function openNews(id: string): void {
+  state.activeNewsId = id;
+}
+
+export function closeNews(): void {
+  state.activeNewsId = null;
+}
+
+export async function submitLogin(login: string, password: string): Promise<boolean> {
+  if (state.loginPending) return false;
+  state.loginError = '';
+  state.loginPending = true;
+  try {
+    const profile = await window.aura.login({ login, password });
+    state.profile = profile;
+    showToast(`С возвращением, ${profile.name}!`);
+    return true;
+  } catch (error) {
+    state.loginError = cleanError(error);
+    return false;
+  } finally {
+    state.loginPending = false;
+  }
+}
+
+export async function logout(): Promise<void> {
+  if (state.loggingOut) return;
+  state.loggingOut = true;
+  try {
+    await window.aura.logout();
+    state.profile = null;
+    state.loginError = '';
+    showToast('Вы вышли из аккаунта');
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  } finally {
+    state.loggingOut = false;
+  }
+}
+
+export async function refreshServer(): Promise<void> {
+  if (state.serverRefreshing) return;
+  state.serverRefreshing = true;
+  try {
+    const { server, news } = await window.aura.refreshServer();
+    state.server = server;
+    state.news = news;
+    if (!server) showToast('Сервер не ответил. Проверьте адрес API в настройках.', 'error');
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  } finally {
+    state.serverRefreshing = false;
+  }
+}
+
+export async function play(): Promise<void> {
+  try {
+    await window.aura.play();
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+}
+
+export async function stopGame(): Promise<void> {
+  try {
+    await window.aura.stop();
+  } catch (error) {
+    showToast(cleanError(error), 'error');
+  }
+}
+
+export async function saveSettings(patch: Partial<Settings>): Promise<boolean> {
+  if (state.settingsSaving) return false;
+  state.settingsSaving = true;
+  state.settingsError = '';
+  try {
+    const next = await window.aura.updateSettings(patch);
+    state.settings = next;
+    showToast('Настройки сохранены');
+    return true;
+  } catch (error) {
+    state.settingsError = cleanError(error);
+    return false;
+  } finally {
+    state.settingsSaving = false;
+  }
+}
+
+export function isBusy(launch: LaunchState = state.launch): boolean {
+  return launch.status !== 'idle' && launch.status !== 'error';
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@aura/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AuraLauncher desktop shell (Electron main + preload)",
+  "main": "dist/main.cjs",
+  "author": "AuraCraft",
+  "devDependencies": {
+    "@aura/auth": "workspace:*",
+    "@aura/authlib": "workspace:*",
+    "@aura/downloader": "workspace:*",
+    "@aura/java": "workspace:*",
+    "@aura/minecraft-core": "workspace:*",
+    "@aura/mock-backend": "workspace:*",
+    "@aura/shared": "workspace:*",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.28.2"
+  }
+}
