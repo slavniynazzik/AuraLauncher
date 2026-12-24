@@ -37,10 +37,28 @@ function toggleMaximize(): void {
 function close(): void {
   window.aura.windowClose();
 }
+
+/**
+ * Frameless window drag region. Interactive controls live in `.top-actions`
+ * and never start a drag; double-click on the titlebar toggles maximization,
+ * matching native Windows behavior.
+ */
+function onTopbarMouseDown(event: MouseEvent): void {
+  if (event.button !== 0) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest('.top-actions')) return;
+  if (event.detail === 2) {
+    toggleMaximize();
+    return;
+  }
+  if (event.detail === 1) {
+    window.aura.windowStartDragging();
+  }
+}
 </script>
 
 <template>
-  <header class="topbar">
+  <header class="topbar" @mousedown="onTopbarMouseDown">
     <div class="greet">
       <span class="hello">{{ greeting }},</span>
       <strong class="name" :title="name">{{ name }}</strong>
@@ -90,7 +108,7 @@ function close(): void {
   justify-content: space-between;
   gap: 18px;
   padding: 22px 26px 14px 10px;
-  -webkit-app-region: drag;
+  user-select: none;
 }
 .greet {
   display: flex;
@@ -129,7 +147,7 @@ function close(): void {
   align-items: center;
   gap: 9px;
   flex: none;
-  -webkit-app-region: no-drag;
+  user-select: text;
 }
 .search {
   display: flex;

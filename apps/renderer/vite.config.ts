@@ -3,21 +3,26 @@ import { defineConfig, type Plugin } from 'vite';
 import vue from '@vitejs/plugin-vue2';
 
 /**
- * Injects a strict Content-Security-Policy. The production renderer never talks
- * to the network (all network I/O lives in the main process), so connect-src is 'none'.
+ * Injects a strict Content-Security-Policy. The renderer never talks to the
+ * network directly: all network I/O lives in the Rust core, and Tauri IPC uses
+ * only the local IPC protocol (`ipc:` / `http://ipc.localhost` on Windows).
+ * Keep in sync with `app.security.csp` / `devCsp` in `tauri.conf.json`.
  */
 function cspPlugin(): Plugin {
   return {
     name: 'aura-csp',
     transformIndexHtml(html, ctx) {
       const dev = Boolean(ctx.server);
+      const ipc = "ipc: http://ipc.localhost";
       const policy = [
         "default-src 'self'",
         dev ? "script-src 'self' 'unsafe-inline'" : "script-src 'self'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data:",
         "font-src 'self' data:",
-        dev ? "connect-src 'self' ws://localhost:5173 http://localhost:5173" : "connect-src 'none'",
+        dev
+          ? `connect-src 'self' ${ipc} ws://localhost:5173 http://localhost:5173`
+          : `connect-src 'self' ${ipc}`,
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'none'",

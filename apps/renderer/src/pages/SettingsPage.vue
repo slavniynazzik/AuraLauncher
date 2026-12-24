@@ -98,7 +98,7 @@ async function doLogout(): Promise<void> {
             />
             <div class="range-labels">
               <span>1 ГБ</span>
-              <span>Рекомендуем 4–6 ГБ для ванильного сервера</span>
+              <span>Рекомендуем 4–6 ГБ для сервера с Fabric</span>
               <span>16 ГБ</span>
             </div>
           </div>
@@ -117,7 +117,10 @@ async function doLogout(): Promise<void> {
             <span class="card-ico"><AuraIcon name="zap" :size="18" /></span>
             <div>
               <h2>Java</h2>
-              <p>Лаунчер сам скачает Temurin JRE 21 в общий кэш. Путь нужен, только если хотите использовать свою Java 21.</p>
+              <p>
+                Лаунчер сам скачает Temurin JRE {{ state.config.javaMajor }} в общий кэш. Путь нужен, только если
+                хотите использовать свою Java {{ state.config.javaMajor }}.
+              </p>
             </div>
           </div>
           <div class="field">
@@ -129,7 +132,7 @@ async function doLogout(): Promise<void> {
               outlined
               dense
               hide-details="auto"
-              placeholder="Например, C:\Program Files\Eclipse Adoptium\jre-21\bin\java.exe"
+              placeholder="Например, C:\Program Files\Eclipse Adoptium\jre-25\bin\java.exe"
               spellcheck="false"
             />
             <p class="hint">Если указать Java другой версии, запуск остановится с понятной ошибкой. Оставьте поле пустым — и лаунчер всё сделает сам.</p>
@@ -158,10 +161,10 @@ async function doLogout(): Promise<void> {
               spellcheck="false"
             />
             <p class="hint">
-              Контракт: <code>POST /v1/auth/login</code>, <code>/v1/auth/refresh</code>, <code>/v1/auth/logout</code>,
-              <code>GET /v1/server</code>, <code>/v1/news</code>, <code>/v1/launcher/config</code>,
-              <code>GET /v1/client/manifest</code>. Для входа через authlib-injector сервер логина должен вернуть
-              <code>yggdrasilRoot</code>.
+              Контракт: <code>POST /v1/auth/login</code>, <code>/v1/auth/register</code>, <code>/v1/auth/refresh</code>,
+              <code>/v1/auth/logout</code>, <code>PATCH /v1/profile</code>, <code>GET /v1/server</code>, <code>/v1/news</code>,
+              <code>/v1/launcher/config</code>, <code>GET /v1/client/manifest</code>. Для входа через authlib-injector
+              сервер логина должен вернуть <code>yggdrasilRoot</code>.
             </p>
           </div>
         </section>
@@ -179,11 +182,12 @@ async function doLogout(): Promise<void> {
 
           <template v-if="state.profile">
             <div class="profile-row">
-              <Avatar :name="state.profile.name" :hue="hue" :size="52" />
+              <Avatar :name="state.profile.name" :hue="hue" :size="52" :skin-url="state.profile.skinUrl" :skin-model="state.profile.skinModel" />
               <div class="profile-text">
                 <strong>{{ state.profile.name }}</strong>
                 <code>{{ state.profile.uuid }}</code>
               </div>
+              <span v-if="state.profile.role === 'admin'" class="mode-pill admin">Админ</span>
               <span class="mode-pill" :class="{ demo: state.mode === 'demo' }">{{ state.mode === 'demo' ? 'Демо' : 'API' }}</span>
             </div>
             <button class="ghost-danger" type="button" :disabled="state.loggingOut" @click="doLogout">
@@ -207,7 +211,7 @@ async function doLogout(): Promise<void> {
           </div>
           <dl class="about">
             <div><dt>Версия</dt><dd>{{ state.appVersion }}</dd></div>
-            <div><dt>Версия игры</dt><dd>{{ state.server?.version ?? state.config.version }} (Vanilla)</dd></div>
+            <div><dt>Версия игры</dt><dd>{{ state.server?.version ?? state.config.version }} (Fabric)</dd></div>
             <div><dt>Java</dt><dd>Temurin JRE {{ state.config.javaMajor }}</dd></div>
             <div><dt>Наиграно всего</dt><dd>{{ formatHours(state.stats.totalSeconds) }} ч</dd></div>
             <div><dt>Данные</dt><dd class="mono">{{ state.dataDir || '—' }}</dd></div>
@@ -445,6 +449,11 @@ async function doLogout(): Promise<void> {
   background: rgba(242, 193, 78, 0.14);
   border-color: rgba(242, 193, 78, 0.3);
   color: #ffd9a8;
+}
+.mode-pill.admin {
+  background: rgba(240, 100, 92, 0.14);
+  border-color: rgba(240, 100, 92, 0.3);
+  color: #ffd0c2;
 }
 .empty-text {
   font-size: 12px;

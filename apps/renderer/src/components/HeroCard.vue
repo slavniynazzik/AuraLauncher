@@ -1,11 +1,25 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import AuraIcon from './AuraIcon.vue';
 import HeroArt from './HeroArt.vue';
-import { isBusy, play, refreshServer, state, stopGame, submitLogin } from '../app/store';
+import { isBusy, play, refreshServer, state, stopGame, submitLogin, submitRegister } from '../app/store';
 
-const form = reactive({ login: '', password: '' });
-const localError = computed(() => state.loginError);
+const form = reactive({ login: '', password: '', confirm: '' });
+const authMode = ref<'login' | 'register'>('login');
+const confirmError = ref('');
+const localError = computed(() => {
+  if (confirmError.value) return confirmError.value;
+  return authMode.value === 'register' ? state.registerError : state.loginError;
+});
+
+function switchAuthMode(mode: 'login' | 'register'): void {
+  if (authMode.value === mode || state.loginPending) return;
+  authMode.value = mode;
+  confirmError.value = '';
+  state.loginError = '';
+  state.registerError = '';
+  form.confirm = '';
+}
 
 const server = computed(() => state.server);
 const busy = computed(() => isBusy());
@@ -64,6 +78,19 @@ function onPrimary(): void {
 
 async function onLogin(): Promise<void> {
   if (state.loginPending) return;
+  confirmError.value = '';
+  if (authMode.value === 'register') {
+    if (form.password !== form.confirm) {
+      confirmError.value = 'Пароли не совпадают';
+      return;
+    }
+    const created = await submitRegister(form.login, form.password);
+    if (created) {
+      form.password = '';
+      form.confirm = '';
+    }
+    return;
+  }
   const ok = await submitLogin(form.login, form.password);
   if (ok) form.password = '';
 }
@@ -80,7 +107,7 @@ async function onLogin(): Promise<void> {
         <div class="chips">
           <span class="chip chip--solid">
             <AuraIcon name="gamepad" :size="13" />
-            {{ server?.tags?.[0] ?? 'Vanilla' }}
+            {{ server?.tags?.[0] ?? 'Fabric' }}
           </span>
           <span class="chip">{{ server?.version ?? state.config.version }}</span>
           <span v-if="server" class="chip">
@@ -138,16 +165,50 @@ async function onLogin(): Promise<void> {
         </template>
       </template>
 
-      <!-- Guest: login form -->
+      <!-- Guest: login / registration form -->
       <template v-else>
         <div class="chips">
-          <span class="chip chip--solid"><AuraIcon name="shield" :size="13" /> Вход в аккаунт</span>
+          <span class="chip chip--solid">
+            <AuraIcon :name="authMode === 'login' ? 'shield' : 'user'" :size="13" />
+            {{ authMode === 'login' ? 'Вход в аккаунт' : 'Регистрация' }}
+          </span>
           <span v-if="state.mode === 'demo'" class="chip">Демо-режим</span>
         </div>
-        <h1 class="title">Добро пожаловать</h1>
-        <p class="desc desc--login">Войдите в аккаунт AuraCraft, чтобы запустить игру и следить за статистикой.</p>
+        <h1 class="title">{{ authMode === 'login' ? 'Добро пожаловать' : 'Создать аккаунт' }}</h1>
+        <p class="desc desc--login">
+          {{
+            authMode === 'login'
+              ? 'Войдите в аккаунт AuraCraft, чтобы запустить игру и следить за статистикой.'
+              : 'Придумайте логин и пароль — аккаунт сохранится и будет работать после перезапуска.'
+          }}
+        </p>
 
-        <form class="login-form" @submit.prevent="onLogin">
+        <div class="auth-tabs" role="tablist" aria-label="Вход или регистрация">
+          <button
+            class="auth-tab"
+            :class="{ active: authMode === 'login' }"
+            type="button"
+            role="tab"
+            :aria-selected="authMode === 'login'"
+            :disabled="state.loginPending"
+            @click="switchAuthMode('login')"
+          >
+            Вход
+          </button>
+          <button
+            class="auth-tab"
+            :class="{ active: authMode === 'register' }"
+            type="button"
+            role="tab"
+            :aria-selected="authMode === 'register'"
+            :disabled="state.loginPending"
+            @click="switchAuthMode('register')"
+          >
+            Регистрация
+          </button>
+        </div>
+
+        <form class="login-form" :class="{ 'login-form--register': authMode === 'register' }" @submit.prevent="onLogin">
           <v-text-field
             v-model="form.login"
             class="aura-input login-field"
@@ -156,6 +217,7 @@ async function onLogin(): Promise<void> {
             hide-details="auto"
             placeholder="Логин"
             autocomplete="username"
+            spellcheck="false"
             :disabled="state.loginPending"
           />
           <v-text-field
@@ -166,14 +228,26 @@ async function onLogin(): Promise<void> {
             hide-details="auto"
             type="password"
             placeholder="Пароль"
-            autocomplete="current-password"
+            :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'"
+            :disabled="state.loginPending"
+          />
+          <v-text-field
+            v-if="authMode === 'register'"
+            v-model="form.confirm"
+            class="aura-input login-field"
+            outlined
+            dense
+            hide-details="auto"
+            type="password"
+            placeholder="Повторите пароль"
+            autocomplete="new-password"
             :disabled="state.loginPending"
           />
           <button class="play-btn login-btn" type="submit" :disabled="state.loginPending">
             <span class="play-ico">
-              <AuraIcon :name="state.loginPending ? 'refresh' : 'play'" :size="17" :class="{ spin: state.loginPending }" />
+              <AuraIcon :name="state.loginPending ? 'refresh' : authMode === 'login' ? 'play' : 'check'" :size="17" :class="{ spin: state.loginPending }" />
             </span>
-            {{ state.loginPending ? 'Входим…' : 'Войти' }}
+            {{ state.loginPending ? (authMode === 'login' ? 'Входим…' : 'Создаём…') : authMode === 'login' ? 'Войти' : 'Создать аккаунт' }}
           </button>
         </form>
 
@@ -181,7 +255,10 @@ async function onLogin(): Promise<void> {
           <AuraIcon name="alert" :size="15" />
           <span>{{ localError }}</span>
         </div>
-        <p v-if="state.mode === 'demo'" class="hint">Демо-режим: подойдёт любой логин от 2 символов и пароль от 4 символов.</p>
+        <p v-if="state.mode === 'demo'" class="hint">
+          Демо-режим: логин 3–16 символов (буквы, цифры, «_»), пароль от 6 символов.<template v-if="authMode === 'login'">
+            Админ-аккаунты: <b>Admin</b> / <code>AuraAdmin2026!</code> и <b>Owner</b> / <code>AuraOwner2026!</code></template>
+        </p>
       </template>
     </div>
   </section>
@@ -437,14 +514,51 @@ async function onLogin(): Promise<void> {
 .login-form {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: 12px;
   width: 100%;
-  max-width: 560px;
+  max-width: 620px;
 }
 .login-field {
-  flex: 1 1 0;
+  flex: 1 1 150px;
   min-width: 0;
+}
+.login-form--register {
+  max-width: 680px;
+}
+.auth-tabs {
+  display: inline-flex;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(40, 10, 20, 0.38);
+  border: 1px solid rgba(255, 232, 224, 0.18);
+}
+.auth-tab {
+  height: 32px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 238, 230, 0.72);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+.auth-tab:hover:not(:disabled) {
+  color: #fff;
+}
+.auth-tab.active {
+  background: #fff3e4;
+  color: #7b2434;
+  box-shadow: 0 8px 16px -10px rgba(40, 10, 20, 0.8);
+}
+.auth-tab:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .login-btn {
   flex: none;
@@ -453,9 +567,24 @@ async function onLogin(): Promise<void> {
 }
 .hint {
   margin-top: 4px;
+  max-width: 520px;
   font-size: 11px;
+  line-height: 1.55;
   font-weight: 500;
   color: rgba(255, 238, 230, 0.66);
+}
+.hint b {
+  color: #fff3e4;
+  font-weight: 700;
+}
+.hint code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(40, 10, 20, 0.42);
+  font-family: 'Cascadia Mono', 'Consolas', monospace;
+  font-size: 10px;
+  color: #ffe3d2;
+  white-space: nowrap;
 }
 .hero--login :deep(.v-text-field__details) {
   display: none;

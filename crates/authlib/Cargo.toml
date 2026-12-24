@@ -1,0 +1,10 @@
+[package]
+name = "aura-authlib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aura-downloader = { path = "../downloader" }
+tokio-util.workspace = true
+url.workspace = true

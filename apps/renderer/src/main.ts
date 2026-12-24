@@ -7,10 +7,13 @@ import '@fontsource/manrope/800.css';
 import 'vuetify/dist/vuetify.min.css';
 import './styles/main.css';
 import App from './App.vue';
+import { installAuraBridge } from './app/bridge';
 import vuetify from './plugins/vuetify';
 
 Vue.config.productionTip = false;
 Vue.config.devtools = import.meta.env.DEV;
+
+installAuraBridge();
 
 new Vue({
   vuetify,

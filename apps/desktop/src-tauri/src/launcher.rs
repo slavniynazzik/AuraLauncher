@@ -1,0 +1,933 @@
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aura_authlib::{build_authlib_jvm_args, ensure_authlib_injector};
+use aura_downloader::{download_batch, BatchOptions, DownloadTask, FileHash, HashAlgorithm};
+use aura_java::{ensure_java, EnsureJavaOptions};
+use aura_minecraft_core::{
+    build_asset_downloads, build_launch_arguments, client_jar_path, extract_natives, fetch_asset_index,
+    platform_os, resolve_fabric_version, resolve_libraries, AuthOptions, LaunchOptions, RuleContext,
+    ServerAddress,
+};
+use aura_shared::{
+    BackendError, LaunchProgress, LaunchState, LaunchStatus, LogLine, LogStream, APP_NAME, APP_VERSION,
+};
+use tauri::Manager;
+use tokio::io::{AsyncBufReadExt, AsyncRead};
+use tokio_util::sync::CancellationToken;
+
+use crate::channels;
+use crate::state::{now_ms, AppState};
+use crate::stats::MIN_PLAY_SECONDS;
+
+const MAX_LOGS: usize = 600;
+/// The session is refreshed ahead of launch when it expires within two minutes.
+const SESSION_REFRESH_WINDOW_MS: i64 = 120_000;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn os_release() -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+        use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+        let mut info = OSVERSIONINFOW {
+            dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+            ..Default::default()
+        };
+        let status = unsafe { RtlGetVersion(&mut info) };
+        if status == 0 {
+            return format!(
+                "{}.{}.{}",
+                info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber
+            );
+        }
+        String::new()
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
+fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let mut target = root.to_path_buf();
+    for component in Path::new(relative).components() {
+        match component {
+            Component::Normal(part) => target.push(part),
+            Component::CurDir => {}
+            _ => return Err(format!("Подозрительный путь в манифесте клиента: {relative}")),
+        }
+    }
+    Ok(target)
+}
+
+/// Network errors are already readable in the Rust core; keep the Node-style
+/// "fetch failed" wording recognizable for callers/tests that produce it.
+pub fn describe_launch_error(message: &str) -> String {
+    if message.trim().eq_ignore_ascii_case("fetch failed") {
+        return "Нет соединения с сервером загрузки. Проверьте интернет и повторите запуск.".to_string();
+    }
+    message.to_string()
+}
+
+enum Failure {
+    Stopped,
+    Message(String),
+}
+
+struct Spawned {
+    child: tokio::process::Child,
+    pid: u32,
+    running_since: i64,
+}
+
+struct LauncherInner {
+    launch: LaunchState,
+    logs: Vec<LogLine>,
+}
+
+/**
+ * Owns the whole launch pipeline: session refresh, version resolution, Java,
+ * downloads, native extraction, authlib-injector and the game process lifecycle.
+ */
+pub struct LauncherService {
+    state: Arc<AppState>,
+    inner: Mutex<LauncherInner>,
+    stop_requested: AtomicBool,
+    cancel: Mutex<Option<(u64, CancellationToken)>>,
+    run_seq: AtomicU64,
+    child_pid: AtomicU32,
+}
+
+impl LauncherService {
+    pub fn new(state: Arc<AppState>) -> Arc<Self> {
+        Arc::new(Self {
+            state,
+            inner: Mutex::new(LauncherInner {
+                launch: LaunchState::default(),
+                logs: Vec::new(),
+            }),
+            stop_requested: AtomicBool::new(false),
+            cancel: Mutex::new(None),
+            run_seq: AtomicU64::new(0),
+            child_pid: AtomicU32::new(0),
+        })
+    }
+
+    pub fn get_state(&self) -> LaunchState {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .launch
+            .clone()
+    }
+
+    pub fn get_logs(&self) -> Vec<LogLine> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .logs
+            .clone()
+    }
+
+    fn update<F: FnOnce(&mut LaunchState)>(&self, patch: F) {
+        let snapshot = {
+            let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            patch(&mut inner.launch);
+            inner.launch.clone()
+        };
+        self.state.emit(channels::EVT_LAUNCH_EVENT, &snapshot);
+    }
+
+    fn log(&self, stream: LogStream, line: &str) {
+        if line.trim().is_empty() {
+            return;
+        }
+        let truncated: String = line.chars().take(2000).collect();
+        let entry = LogLine {
+            ts: now_ms(),
+            stream,
+            line: truncated,
+        };
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.logs.push(entry.clone());
+            let len = inner.logs.len();
+            if len > MAX_LOGS {
+                inner.logs.drain(0..len - MAX_LOGS);
+            }
+        }
+        self.state.emit(channels::EVT_LAUNCH_LOG, &entry);
+    }
+
+    fn check_stopped(&self, token: &CancellationToken) -> Result<(), Failure> {
+        if self.stop_requested.load(Ordering::SeqCst) || token.is_cancelled() {
+            Err(Failure::Stopped)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn is_stopping(&self, token: &CancellationToken) -> bool {
+        self.stop_requested.load(Ordering::SeqCst) || token.is_cancelled()
+    }
+
+    pub async fn play(self: &Arc<Self>) -> Result<(), String> {
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !matches!(inner.launch.status, LaunchStatus::Idle | LaunchStatus::Error) {
+                return Err("Игра уже запускается или запущена".to_string());
+            }
+            // Reserve the slot synchronously so a second `play` cannot slip in
+            // before the spawned task runs.
+            inner.launch.status = LaunchStatus::Preparing;
+            inner.logs.clear();
+        }
+        self.stop_requested.store(false, Ordering::SeqCst);
+        let service = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            service.run().await;
+        });
+        Ok(())
+    }
+
+    pub async fn stop(&self) -> Result<(), String> {
+        let status = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .launch
+            .status;
+        if matches!(status, LaunchStatus::Idle | LaunchStatus::Error) {
+            return Ok(());
+        }
+        self.stop_requested.store(true, Ordering::SeqCst);
+        self.update(|state| {
+            state.status = LaunchStatus::Stopping;
+            state.message = "Остановка…".to_string();
+            state.progress = None;
+        });
+        let token = self
+            .cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|(_, token)| token.clone());
+        if let Some(token) = token {
+            token.cancel();
+        }
+        Ok(())
+    }
+
+    /// Called from the app exit hook: kills the JVM process tree synchronously so
+    /// closing the launcher never leaves Minecraft running in the background.
+    pub fn shutdown_blocking(&self) {
+        self.stop_requested.store(true, Ordering::SeqCst);
+        if let Some((_, token)) = self
+            .cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            token.cancel();
+        }
+        let pid = self.child_pid.load(Ordering::SeqCst);
+        if pid != 0 {
+            kill_tree_blocking(pid);
+        }
+    }
+
+    fn finish_stopped(&self, message: &str) {
+        self.child_pid.store(0, Ordering::SeqCst);
+        self.stop_requested.store(false, Ordering::SeqCst);
+        self.update(|state| {
+            state.status = LaunchStatus::Idle;
+            state.message = message.to_string();
+            state.progress = None;
+            state.error = None;
+            state.started_at = None;
+            state.running_since = None;
+            state.address = None;
+        });
+    }
+
+    async fn run(self: Arc<Self>) {
+        let generation = self.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let token = CancellationToken::new();
+        *self.cancel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some((generation, token.clone()));
+        if self.stop_requested.load(Ordering::SeqCst) {
+            token.cancel();
+        }
+
+        let outcome = self.prepare_and_spawn(&token).await;
+        match outcome {
+            Ok(spawned) => {
+                self.supervise(spawned, &token).await;
+            }
+            Err(Failure::Stopped) => {
+                self.finish_stopped("Запуск отменён");
+            }
+            Err(Failure::Message(message)) => {
+                let message = describe_launch_error(&message);
+                self.log(LogStream::System, &format!("Ошибка запуска: {message}"));
+                self.child_pid.store(0, Ordering::SeqCst);
+                self.stop_requested.store(false, Ordering::SeqCst);
+                self.update(|state| {
+                    state.status = LaunchStatus::Error;
+                    state.message = "Не удалось запустить игру".to_string();
+                    state.error = Some(message);
+                    state.progress = None;
+                    state.started_at = None;
+                    state.running_since = None;
+                    state.address = None;
+                });
+            }
+        }
+
+        let mut slot = self.cancel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.as_ref().is_some_and(|(id, _)| *id == generation) {
+            *slot = None;
+        }
+    }
+
+    async fn prepare_and_spawn(self: &Arc<Self>, token: &CancellationToken) -> Result<Spawned, Failure> {
+        if token.is_cancelled() || self.stop_requested.load(Ordering::SeqCst) {
+            return Err(Failure::Stopped);
+        }
+        let paths = &self.state.paths;
+        let session = self
+            .state
+            .session()
+            .ok_or_else(|| Failure::Message("Войдите в аккаунт, чтобы начать игру".to_string()))?;
+        let settings = self.state.settings();
+        let backend = self.state.backend();
+
+        self.update(|state| {
+            state.status = LaunchStatus::Preparing;
+            state.message = "Подготовка к запуску…".to_string();
+            state.error = None;
+            state.progress = None;
+            state.started_at = Some(now_ms());
+            state.running_since = None;
+            state.address = None;
+        });
+        self.log(LogStream::System, "Подготовка к запуску…");
+
+        // 1. Keep the session fresh before touching the network-heavy part.
+        let mut active = session;
+        if active.expires_at - now_ms() < SESSION_REFRESH_WINDOW_MS {
+            self.update(|state| state.message = "Обновление сессии…".to_string());
+            match backend.refresh(&active.refresh_token).await {
+                Ok(next) => {
+                    self.state
+                        .set_session(Some(next.clone()))
+                        .await
+                        .map_err(Failure::Message)?;
+                    active = next;
+                }
+                Err(_) => {
+                    let _ = self.state.set_session(None).await;
+                    return Err(Failure::Message(
+                        "Сессия истекла — войдите в аккаунт заново".to_string(),
+                    ));
+                }
+            }
+        }
+        self.check_stopped(token)?;
+
+        // 2. Backend data: launcher config, client manifest, server address.
+        self.update(|state| state.message = "Получение данных сервера…".to_string());
+        let (config, manifest, server_info) = tokio::join!(
+            backend.get_launcher_config(),
+            backend.get_client_manifest(&active.access_token),
+            backend.get_server()
+        );
+        self.check_stopped(token)?;
+        let config = config.map_err(|error| backend_failure(error, token, self))?;
+        let manifest = manifest.map_err(|error| backend_failure(error, token, self))?;
+        let server_info = server_info.map_err(|error| backend_failure(error, token, self))?;
+        let version_id = if config.version.is_empty() {
+            server_info.version.clone()
+        } else {
+            config.version.clone()
+        };
+        self.check_stopped(token)?;
+
+        // 3. Mojang version manifest + Fabric Loader profile.
+        self.update(|state| {
+            state.status = LaunchStatus::Preparing;
+            state.message = format!("Получение данных Fabric для {version_id}…");
+            state.progress = None;
+        });
+        self.log(
+            LogStream::System,
+            &format!("Версия Minecraft: {version_id} + Fabric Loader (последний стабильный)"),
+        );
+        let version = resolve_fabric_version(&version_id)
+            .await
+            .map_err(|error| failure_with(&self.is_stopping(token), error))?;
+        self.check_stopped(token)?;
+        let java_major = version
+            .java_version
+            .as_ref()
+            .map(|java| java.major_version)
+            .unwrap_or(config.java_major);
+        let java_major = if java_major == 0 { 25 } else { java_major };
+        self.log(
+            LogStream::System,
+            &format!(
+                "Профиль: {} ({}, Java {java_major})",
+                version.id,
+                version.main_class.as_deref().unwrap_or("")
+            ),
+        );
+
+        // 4. Java runtime (auto-downloaded once).
+        self.update(|state| state.message = format!("Проверка Java {java_major}…"));
+        let service = Arc::clone(self);
+        let stage_token = token.clone();
+        let on_stage = Arc::new(move |label: &str| {
+            if stage_token.is_cancelled() {
+                return;
+            }
+            let label = label.to_string();
+            service.update(|state| state.message = label);
+        });
+        let service = Arc::clone(self);
+        let bytes_token = token.clone();
+        let on_bytes = Arc::new(move |received: u64, total: Option<u64>| {
+            if bytes_token.is_cancelled() {
+                return;
+            }
+            service.update(|state| {
+                state.status = LaunchStatus::Downloading;
+                state.progress = Some(LaunchProgress {
+                    label: format!("Загрузка Java {java_major}"),
+                    current: received,
+                    total: total.unwrap_or(0),
+                });
+            });
+        });
+        let java_override = settings.java_path.trim();
+        let java = ensure_java(EnsureJavaOptions {
+            cache_dir: paths.cache_dir.clone(),
+            major: java_major,
+            cancel: Some(token.clone()),
+            on_bytes: Some(on_bytes),
+            on_stage: Some(on_stage),
+            java_path_override: if java_override.is_empty() {
+                None
+            } else {
+                Some(java_override.to_string())
+            },
+        })
+        .await
+        .map_err(|error| failure_with(&self.is_stopping(token), error))?;
+        self.check_stopped(token)?;
+        self.log(
+            LogStream::System,
+            &format!("Java: {} ({})", java.java_path.display(), java.major),
+        );
+
+        // 5. Libraries and assets.
+        self.update(|state| {
+            state.status = LaunchStatus::Preparing;
+            state.message = "Загрузка списка ресурсов…".to_string();
+            state.progress = None;
+        });
+        let libraries = resolve_libraries(
+            &version.libraries,
+            &paths.libraries_dir,
+            &RuleContext {
+                os: platform_os(),
+                os_version: os_release(),
+                arch: aura_minecraft_core::platform_arch(),
+                features: HashMap::new(),
+            },
+        )
+        .map_err(|error| failure_with(&self.is_stopping(token), error))?;
+
+        self.update(|state| state.message = "Загрузка списка ресурсов…".to_string());
+        let asset_index = fetch_asset_index(&version)
+            .await
+            .map_err(|error| failure_with(&self.is_stopping(token), error))?;
+        self.check_stopped(token)?;
+
+        let mut tasks: Vec<DownloadTask> = Vec::new();
+
+        for library in &libraries.downloads {
+            let has_sha1 = !library.sha1.is_empty();
+            tasks.push(DownloadTask {
+                url: library.url.clone(),
+                dest: library.dest.clone(),
+                size: if has_sha1 { Some(library.size) } else { None },
+                hash: if has_sha1 {
+                    Some(FileHash {
+                        algorithm: HashAlgorithm::Sha1,
+                        value: library.sha1.clone(),
+                    })
+                } else {
+                    None
+                },
+            });
+        }
+
+        let client = version
+            .downloads
+            .as_ref()
+            .and_then(|downloads| downloads.client.as_ref())
+            .ok_or_else(|| Failure::Message(format!("В версии {} отсутствует клиентский jar", version.id)))?;
+        tasks.push(DownloadTask {
+            url: client.url.clone(),
+            // The vanilla jar lives under the vanilla version id, also when Fabric is layered on top.
+            dest: client_jar_path(&paths.versions_dir, &version_id),
+            size: Some(client.size),
+            hash: Some(FileHash {
+                algorithm: HashAlgorithm::Sha1,
+                value: client.sha1.clone(),
+            }),
+        });
+
+        if let Some(index_ref) = &version.asset_index {
+            tasks.push(DownloadTask {
+                url: index_ref.url.clone(),
+                dest: paths
+                    .assets_dir
+                    .join("indexes")
+                    .join(format!("{}.json", index_ref.id)),
+                size: Some(index_ref.size),
+                hash: Some(FileHash {
+                    algorithm: HashAlgorithm::Sha1,
+                    value: index_ref.sha1.clone(),
+                }),
+            });
+        }
+
+        for asset in build_asset_downloads(&asset_index, &paths.assets_dir) {
+            tasks.push(DownloadTask {
+                url: asset.url,
+                dest: asset.dest,
+                size: Some(asset.size),
+                hash: Some(FileHash {
+                    algorithm: HashAlgorithm::Sha1,
+                    value: asset.sha1,
+                }),
+            });
+        }
+
+        // 6. Files delivered by our own backend (mods / client pack updates).
+        for file in &manifest.files {
+            let dest = resolve_inside(&paths.instance_dir, &file.path)
+                .map_err(|error| failure_with(&self.is_stopping(token), error))?;
+            tasks.push(DownloadTask {
+                url: file.url.clone(),
+                dest,
+                size: Some(file.size),
+                hash: Some(FileHash {
+                    algorithm: HashAlgorithm::Sha1,
+                    value: file.sha1.clone(),
+                }),
+            });
+        }
+
+        tokio::fs::create_dir_all(&paths.instance_dir)
+            .await
+            .map_err(|error| failure_with(&self.is_stopping(token), error.to_string()))?;
+        tokio::fs::create_dir_all(&paths.natives_dir)
+            .await
+            .map_err(|error| failure_with(&self.is_stopping(token), error.to_string()))?;
+
+        if !tasks.is_empty() {
+            let total = tasks.len() as u64;
+            self.update(|state| {
+                state.status = LaunchStatus::Downloading;
+                state.message = format!("Проверка и загрузка файлов ({total})…");
+                state.progress = Some(LaunchProgress {
+                    label: "Файлы игры".to_string(),
+                    current: 0,
+                    total,
+                });
+            });
+            self.log(LogStream::System, &format!("Файлов к проверке: {total}"));
+            let service = Arc::clone(self);
+            let progress_token = token.clone();
+            let on_progress = Arc::new(move |completed: usize, total: usize| {
+                if progress_token.is_cancelled() {
+                    return;
+                }
+                service.update(|state| {
+                    state.status = LaunchStatus::Downloading;
+                    state.message = format!("Проверка и загрузка файлов ({completed}/{total})…");
+                    state.progress = Some(LaunchProgress {
+                        label: "Файлы игры".to_string(),
+                        current: completed as u64,
+                        total: total as u64,
+                    });
+                });
+            });
+            download_batch(
+                tasks,
+                8,
+                BatchOptions {
+                    cancel: Some(token.clone()),
+                    on_progress: Some(on_progress),
+                    on_bytes: None,
+                },
+            )
+            .await
+            .map_err(|error| failure_with(&self.is_stopping(token), error.message))?;
+        }
+        self.check_stopped(token)?;
+
+        // 7. Legacy native libraries (pre-1.19 versions); modern versions carry natives on the classpath.
+        if !libraries.native_jars.is_empty() {
+            self.update(|state| {
+                state.message = "Распаковка библиотек…".to_string();
+                state.progress = None;
+            });
+            for native in &libraries.native_jars {
+                extract_natives(&native.jar_path, &paths.natives_dir, &native.exclude)
+                    .map_err(|error| failure_with(&self.is_stopping(token), error))?;
+            }
+        }
+        self.check_stopped(token)?;
+
+        // 8. authlib-injector is only used with a real Yggdrasil backend.
+        let mut extra_jvm_args: Vec<String> = Vec::new();
+        let yggdrasil_root = active
+            .yggdrasil_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|root| !root.is_empty());
+        if let Some(root) = yggdrasil_root {
+            self.update(|state| {
+                state.status = LaunchStatus::Downloading;
+                state.message = "Проверка authlib-injector…".to_string();
+                state.progress = None;
+            });
+            let service = Arc::clone(self);
+            let authlib_token = token.clone();
+            let authlib_bytes = Arc::new(move |received: u64, total: Option<u64>| {
+                if authlib_token.is_cancelled() {
+                    return;
+                }
+                service.update(|state| {
+                    state.status = LaunchStatus::Downloading;
+                    state.progress = Some(LaunchProgress {
+                        label: "authlib-injector".to_string(),
+                        current: received,
+                        total: total.unwrap_or(0),
+                    });
+                });
+            });
+            let jar_path = ensure_authlib_injector(&paths.cache_dir, Some(token.clone()), Some(authlib_bytes))
+                .await
+                .map_err(|error| failure_with(&self.is_stopping(token), error))?;
+            extra_jvm_args.extend(
+                build_authlib_jvm_args(&jar_path, root)
+                    .map_err(|error| failure_with(&self.is_stopping(token), error))?,
+            );
+            self.log(LogStream::System, "authlib-injector подключён");
+        }
+        self.check_stopped(token)?;
+
+        // 9. Build arguments and spawn.
+        let built = build_launch_arguments(&LaunchOptions {
+            version: version.clone(),
+            version_name: version.id.clone(),
+            client_jar_version: Some(version_id.clone()),
+            game_dir: paths.instance_dir.clone(),
+            assets_dir: paths.assets_dir.clone(),
+            libraries_dir: paths.libraries_dir.clone(),
+            natives_dir: paths.natives_dir.clone(),
+            versions_dir: paths.versions_dir.clone(),
+            library_classpath: libraries.classpath.clone(),
+            memory_mb: settings.memory_mb,
+            launcher_name: APP_NAME.to_string(),
+            launcher_version: APP_VERSION.to_string(),
+            auth: AuthOptions {
+                player_name: active.profile.name.clone(),
+                uuid: active.profile.uuid.clone(),
+                access_token: active.access_token.clone(),
+                user_type: Some(if yggdrasil_root.is_some() { "mojang" } else { "msa" }.to_string()),
+                client_id: None,
+                xuid: None,
+            },
+            server: Some(ServerAddress {
+                host: server_info.host.clone(),
+                port: server_info.port,
+            }),
+            extra_jvm_args,
+            resolution: None,
+            platform: None,
+        })
+        .map_err(|error| failure_with(&self.is_stopping(token), error))?;
+
+        self.update(|state| {
+            state.status = LaunchStatus::Launching;
+            state.message = "Запуск Minecraft…".to_string();
+            state.progress = None;
+        });
+        self.log(
+            LogStream::System,
+            &format!(
+                "Запуск: {} ({}, {} МБ)",
+                java.java_path.display(),
+                version.id,
+                settings.memory_mb
+            ),
+        );
+
+        let mut command = tokio::process::Command::new(&java.java_path);
+        command
+            .args(&built.all_args)
+            .current_dir(&paths.instance_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                self.log(
+                    LogStream::System,
+                    &format!("Не удалось запустить процесс: {error}"),
+                );
+                return Err(failure_with(
+                    &self.is_stopping(token),
+                    format!("Не удалось запустить Java: {error}"),
+                ));
+            }
+        };
+
+        let pid = child.id().unwrap_or(0);
+        self.child_pid.store(pid, Ordering::SeqCst);
+        let running_since = now_ms();
+        let address = format!("{}:{}", server_info.host, server_info.port);
+        self.update(|state| {
+            state.status = LaunchStatus::Running;
+            state.message = "Игра запущена".to_string();
+            state.progress = None;
+            state.error = None;
+            state.running_since = Some(running_since);
+            state.address = Some(address.clone());
+        });
+        self.log(
+            LogStream::System,
+            &format!("Игра запущена. Сервер: {address}"),
+        );
+        if settings.minimize_on_launch {
+            if let Some(window) = self
+                .state
+                .app_handle()
+                .and_then(|app| app.get_webview_window("main"))
+            {
+                let _ = window.minimize();
+            }
+        }
+
+        // Silence "unused mut" on non-Windows targets where creation_flags is absent.
+        let _ = &mut child;
+        Ok(Spawned {
+            child,
+            pid,
+            running_since,
+        })
+    }
+
+    async fn supervise(self: &Arc<Self>, mut spawned: Spawned, token: &CancellationToken) {
+        if let Some(stdout) = spawned.child.stdout.take() {
+            let service = Arc::clone(&self);
+            tauri::async_runtime::spawn(async move {
+                read_lines(stdout, LogStream::Stdout, service).await;
+            });
+        }
+        if let Some(stderr) = spawned.child.stderr.take() {
+            let service = Arc::clone(&self);
+            tauri::async_runtime::spawn(async move {
+                read_lines(stderr, LogStream::Stderr, service).await;
+            });
+        }
+
+        let pid = spawned.pid;
+        let exit_code = {
+            let cancelled = token.cancelled();
+            tokio::pin!(cancelled);
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => {
+                    let _ = spawned.child.start_kill();
+                    match tokio::time::timeout(Duration::from_secs(4), spawned.child.wait()).await {
+                        Ok(result) => result.ok().and_then(|status| status.code()),
+                        Err(_) => {
+                            // Windows: make sure the JVM tree does not survive a stubborn exit.
+                            if pid != 0 {
+                                taskkill(pid).await;
+                            }
+                            let _ = tokio::time::timeout(Duration::from_secs(2), spawned.child.wait()).await;
+                            None
+                        }
+                    }
+                }
+                result = spawned.child.wait() => result.ok().and_then(|status| status.code()),
+            }
+        };
+        self.child_pid.store(0, Ordering::SeqCst);
+        self.handle_exit(exit_code, spawned.running_since).await;
+    }
+
+    async fn handle_exit(&self, code: Option<i32>, running_since: i64) {
+        let was_stopping = self.stop_requested.load(Ordering::SeqCst);
+        self.stop_requested.store(false, Ordering::SeqCst);
+        let seconds = if running_since > 0 {
+            ((now_ms() - running_since) as f64) / 1000.0
+        } else {
+            0.0
+        };
+
+        if seconds >= MIN_PLAY_SECONDS as f64 {
+            if let Err(error) = self.state.add_playtime(seconds).await {
+                self.log(
+                    LogStream::System,
+                    &format!("Не удалось сохранить статистику: {error}"),
+                );
+            }
+        }
+
+        if was_stopping {
+            self.update(|state| {
+                state.status = LaunchStatus::Idle;
+                state.message = "Игра остановлена".to_string();
+                state.progress = None;
+                state.error = None;
+                state.started_at = None;
+                state.running_since = None;
+                state.address = None;
+            });
+            return;
+        }
+        if code == Some(0) {
+            self.update(|state| {
+                state.status = LaunchStatus::Idle;
+                state.message = "Игра завершена".to_string();
+                state.progress = None;
+                state.error = None;
+                state.started_at = None;
+                state.running_since = None;
+                state.address = None;
+            });
+            return;
+        }
+        let code_label = code
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "null".to_string());
+        self.log(
+            LogStream::System,
+            &format!("Процесс Minecraft завершился с кодом {code_label}"),
+        );
+        self.update(|state| {
+            state.status = LaunchStatus::Error;
+            state.message = "Игра завершилась с ошибкой".to_string();
+            state.error = Some(format!(
+                "Процесс завершился с кодом {}. Подробности — в логе запуска.",
+                code.map(|value| value.to_string())
+                    .unwrap_or_else(|| "неизвестно".to_string())
+            ));
+            state.progress = None;
+            state.started_at = None;
+            state.running_since = None;
+            state.address = None;
+        });
+    }
+}
+
+fn failure_with(stopped: &bool, message: String) -> Failure {
+    if *stopped {
+        Failure::Stopped
+    } else {
+        Failure::Message(message)
+    }
+}
+
+fn backend_failure(error: BackendError, token: &CancellationToken, service: &LauncherService) -> Failure {
+    failure_with(&service.is_stopping(token), error.message)
+}
+
+async fn read_lines<R: AsyncRead + Unpin>(reader: R, stream: LogStream, service: Arc<LauncherService>) {
+    let mut lines = tokio::io::BufReader::new(reader).lines();
+    loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => service.log(stream, &line),
+            Ok(None) | Err(_) => break,
+        }
+    }
+}
+
+async fn taskkill(pid: u32) {
+    let mut command = tokio::process::Command::new("taskkill");
+    command
+        .args(["/pid", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let _ = command.status().await;
+}
+
+fn kill_tree_blocking(pid: u32) {
+    let mut command = std::process::Command::new("taskkill");
+    command
+        .args(["/pid", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = command.status();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passes_through_readable_errors_and_normalizes_fetch_failed() {
+        assert_eq!(
+            describe_launch_error("fetch failed"),
+            "Нет соединения с сервером загрузки. Проверьте интернет и повторите запуск."
+        );
+        assert_eq!(
+            describe_launch_error("Adoptium API вернул HTTP 503"),
+            "Adoptium API вернул HTTP 503"
+        );
+        assert_eq!(describe_launch_error("boom"), "boom");
+    }
+
+    #[test]
+    fn keeps_manifest_paths_inside_the_instance_directory() {
+        let root = Path::new("C:/games/AuraLauncher/instances/main");
+        assert_eq!(
+            resolve_inside(root, "mods/example.jar").unwrap(),
+            root.join("mods").join("example.jar")
+        );
+        assert_eq!(resolve_inside(root, "./config/a.toml").unwrap(), root.join("config").join("a.toml"));
+
+        for bad in ["../escape.jar", "mods/../../escape.jar", "/absolute.jar", "C:/Windows/evil.dll", "..\\escape.jar"] {
+            let error = resolve_inside(root, bad).unwrap_err();
+            assert!(error.contains("Подозрительный путь"), "{bad}: {error}");
+        }
+    }
+}

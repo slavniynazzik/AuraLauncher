@@ -20,7 +20,7 @@ const filtered = computed<NewsItem[]>(() => {
   <div class="news-page">
     <header class="page-head">
       <div>
-        <span class="eyebrow">AuraCraft · 1.21.11</span>
+        <span class="eyebrow">AuraCraft · {{ state.server?.version ?? state.config.version }} · Fabric</span>
         <h1>Новости сервера</h1>
         <p>Обновления мира, ивенты и правила — всё самое важное в одном месте.</p>
       </div>

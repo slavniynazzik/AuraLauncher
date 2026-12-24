@@ -1,0 +1,16 @@
+[package]
+name = "aura-java"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aura-downloader = { path = "../downloader" }
+chrono.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+zip.workspace = true

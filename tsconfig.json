@@ -1,11 +1,10 @@
 {
   "extends": "./tsconfig.base.json",
   "include": [
-    "packages/*/src/**/*.ts",
-    "apps/desktop/src/**/*.ts",
+    "packages/shared/src/**/*.ts",
     "apps/renderer/src/**/*.ts",
     "apps/renderer/src/**/*.d.ts",
     "scripts/**/*.mjs"
   ],
-  "exclude": ["node_modules", "**/dist", "**/release"]
+  "exclude": ["node_modules", "**/dist", "**/release", "**/target"]
 }

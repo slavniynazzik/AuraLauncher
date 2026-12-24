@@ -2,21 +2,37 @@
 import { computed, ref } from 'vue';
 import AuraIcon from './AuraIcon.vue';
 import Avatar from './Avatar.vue';
-import { isBusy, logout, setPage, state, type PageId } from '../app/store';
+import { isAdmin, isBusy, logout, setPage, state, type PageId } from '../app/store';
 
-const items: Array<{ id: PageId; icon: string; label: string }> = [
+const baseItems: Array<{ id: PageId; icon: string; label: string }> = [
   { id: 'home', icon: 'home', label: 'Главная' },
   { id: 'news', icon: 'news', label: 'Новости' },
   { id: 'downloads', icon: 'download', label: 'Загрузки и лог' },
+  { id: 'profile', icon: 'user', label: 'Личный кабинет' },
   { id: 'settings', icon: 'settings', label: 'Настройки' },
 ];
 
 const menuOpen = ref(false);
 const busy = computed(() => isBusy());
+const admin = computed(() => isAdmin());
+const items = computed(() => {
+  const list: Array<{ id: PageId; icon: string; label: string }> = [];
+  for (const item of baseItems) {
+    if (item.id === 'profile' && !state.profile) continue;
+    list.push(item);
+    if (item.id === 'profile' && admin.value) list.push({ id: 'admin', icon: 'shield', label: 'Админ-панель' });
+  }
+  return list;
+});
 const hue = computed(() => {
   const name = state.profile?.name ?? '';
   return [...name].reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % 360;
 });
+
+function go(page: PageId): void {
+  menuOpen.value = false;
+  setPage(page);
+}
 
 async function doLogout(): Promise<void> {
   menuOpen.value = false;
@@ -69,13 +85,23 @@ async function doLogout(): Promise<void> {
         <div v-if="menuOpen" class="account-pop">
           <template v-if="state.profile">
             <div class="pop-head">
-              <Avatar :name="state.profile.name" :hue="hue" :size="38" />
+              <Avatar :name="state.profile.name" :hue="hue" :size="38" :skin-url="state.profile.skinUrl" :skin-model="state.profile.skinModel" />
               <div class="pop-name">
                 <strong>{{ state.profile.name }}</strong>
-                <span>{{ state.mode === 'demo' ? 'Демо-аккаунт' : 'Аккаунт AuraCraft' }}</span>
+                <span>
+                  {{ admin ? 'Администратор' : state.mode === 'demo' ? 'Демо-аккаунт' : 'Аккаунт AuraCraft' }}
+                </span>
               </div>
             </div>
-            <button class="pop-item" :disabled="state.loggingOut" @click="doLogout">
+            <button class="pop-item" @click="go('profile')">
+              <AuraIcon name="user" :size="16" />
+              Личный кабинет
+            </button>
+            <button v-if="admin" class="pop-item" @click="go('admin')">
+              <AuraIcon name="shield" :size="16" />
+              Админ-панель
+            </button>
+            <button class="pop-item pop-item--danger" :disabled="state.loggingOut" @click="doLogout">
               <AuraIcon name="logout" :size="16" />
               Выйти из аккаунта
             </button>
@@ -92,7 +118,15 @@ async function doLogout(): Promise<void> {
         </div>
       </transition>
       <button class="avatar-btn" :aria-label="state.profile ? 'Аккаунт' : 'Гость'" :data-tip="state.profile ? state.profile.name : 'Войти'" @click="menuOpen = !menuOpen">
-        <Avatar v-if="state.profile" :name="state.profile.name" :hue="hue" :size="42" ring />
+        <Avatar
+          v-if="state.profile"
+          :name="state.profile.name"
+          :hue="hue"
+          :size="42"
+          ring
+          :skin-url="state.profile.skinUrl"
+          :skin-model="state.profile.skinModel"
+        />
         <span v-else class="guest-avatar large"><AuraIcon name="user" :size="19" /></span>
       </button>
     </div>
@@ -257,6 +291,7 @@ async function doLogout(): Promise<void> {
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
+  margin-top: 6px;
   border-radius: 12px;
   border: 0;
   background: rgba(255, 232, 226, 0.07);
@@ -267,6 +302,9 @@ async function doLogout(): Promise<void> {
   transition: background 0.2s ease;
 }
 .pop-item:hover {
+  background: rgba(255, 232, 226, 0.13);
+}
+.pop-item--danger:hover {
   background: rgba(255, 110, 110, 0.18);
   color: #ffd9d4;
 }

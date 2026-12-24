@@ -1,0 +1,15 @@
+[package]
+name = "aura-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aura-shared = { path = "../shared" }
+async-trait.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

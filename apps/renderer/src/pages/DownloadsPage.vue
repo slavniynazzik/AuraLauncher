@@ -40,8 +40,8 @@ const primaryLabel = computed(() => {
 
 const steps = [
   'Проверяем сессию и данные сервера',
-  'Находим или скачиваем Java 21 (Temurin JRE)',
-  'Сверяем библиотеки, ассеты и клиент по SHA-1',
+  'Находим или скачиваем Java (Temurin JRE)',
+  'Сверяем библиотеки, Fabric Loader, ассеты и клиент по SHA-1',
   'Подключаем authlib-injector, если настроен API',
   'Запускаем Minecraft и подключаемся к серверу',
 ];

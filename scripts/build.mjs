@@ -1,36 +1,33 @@
-import { cp, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build as viteBuild } from 'vite';
-import { buildDesktop } from '../apps/desktop/esbuild.config.mjs';
+import { resolveTauriToolchain } from './tauri-env.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const rendererDir = join(root, 'apps', 'renderer');
-const rendererDist = join(rendererDir, 'dist');
-const desktopDist = join(root, 'apps', 'desktop', 'dist');
-const targetRenderer = join(desktopDist, 'renderer');
+const appDir = join(root, 'apps', 'desktop');
+const cli = join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
 
-async function main() {
-  const started = Date.now();
-  console.log('[build] renderer…');
-  await viteBuild({
-    root: rendererDir,
-    configFile: join(rendererDir, 'vite.config.ts'),
-    mode: 'production',
-    logLevel: 'warn',
-  });
+const { cross, env, extraArgs } = resolveTauriToolchain(process.env);
+const passthrough = process.argv.slice(2);
+const args = [cli, 'build', ...extraArgs, ...passthrough];
 
-  console.log('[build] copying renderer → apps/desktop/dist/renderer');
-  await rm(targetRenderer, { recursive: true, force: true });
-  await cp(rendererDist, targetRenderer, { recursive: true });
+console.log(`[build] tauri build${cross ? ' (cargo-xwin + llvm-mingw, x86_64-pc-windows-msvc)' : ''}…`);
+console.log('[build] beforeBuildCommand собирает renderer (Vite), затем Rust-ядро и NSIS-установщик.');
 
-  console.log('[build] electron main/preload…');
-  await buildDesktop({ dev: false });
+const child = spawn(process.execPath, args, {
+  cwd: appDir,
+  stdio: 'inherit',
+  env,
+});
 
-  console.log(`[build] готово за ${((Date.now() - started) / 1000).toFixed(1)} с`);
-}
-
-main().catch((error) => {
-  console.error('[build] ошибка:', error);
+child.on('error', (error) => {
+  console.error('[build] ошибка запуска tauri:', error);
   process.exit(1);
+});
+child.on('exit', (code, signal) => {
+  if (signal) {
+    process.kill(process.pid, signal);
+    return;
+  }
+  process.exit(code ?? 1);
 });

@@ -7,12 +7,13 @@ import {
   type LogLine,
   type NewsItem,
   type Profile,
+  type ProfilePatch,
   type ServerInfo,
   type Settings,
   type Stats,
 } from '@aura/shared';
 
-export type PageId = 'home' | 'news' | 'downloads' | 'settings';
+export type PageId = 'home' | 'news' | 'downloads' | 'settings' | 'profile' | 'admin';
 
 export interface Toast {
   id: number;
@@ -38,6 +39,9 @@ export interface AppState {
   cacheDir: string;
   loginPending: boolean;
   loginError: string;
+  registerError: string;
+  profileSaving: boolean;
+  profileError: string;
   loggingOut: boolean;
   serverRefreshing: boolean;
   settingsSaving: boolean;
@@ -56,7 +60,7 @@ export const state = reactive<AppState>({
   mode: 'demo',
   server: null,
   news: [],
-  config: { version: '1.21.11', javaMajor: 21, memoryMb: 4096 },
+  config: { version: '26.3', javaMajor: 25, memoryMb: 4096 },
   settings: { memoryMb: 4096, apiBaseUrl: '', javaPath: '', minimizeOnLaunch: true },
   stats: { totalSeconds: 0, sessions: 0, daily: {} },
   launch: { ...IDLE_LAUNCH_STATE },
@@ -66,6 +70,9 @@ export const state = reactive<AppState>({
   cacheDir: '',
   loginPending: false,
   loginError: '',
+  registerError: '',
+  profileSaving: false,
+  profileError: '',
   loggingOut: false,
   serverRefreshing: false,
   settingsSaving: false,
@@ -87,7 +94,10 @@ export function showToast(text: string, tone: Toast['tone'] = 'ok'): void {
   }, 3600);
 }
 
-/** Electron prefixes invoke errors with "Error invoking remote method 'x': Error: ". */
+/**
+ * Tauri rejects commands with the plain error string from Rust. Keep stripping
+ * legacy `Error invoking remote method …` / `Error:` prefixes as a safety net.
+ */
 export function cleanError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error ?? 'Неизвестная ошибка');
   return raw
@@ -99,7 +109,7 @@ export function cleanError(error: unknown): string {
 export async function initApp(): Promise<void> {
   const aura = window.aura;
   if (!aura) {
-    state.bootError = 'Мост Electron недоступен. Запустите приложение через AuraLauncher.';
+    state.bootError = 'Мост Tauri недоступен. Запустите приложение через AuraLauncher.';
     return;
   }
 
@@ -142,7 +152,15 @@ export async function initApp(): Promise<void> {
   }
 }
 
+export function isAdmin(profile: Profile | null = state.profile): boolean {
+  return profile?.role === 'admin';
+}
+
 export function setPage(page: PageId): void {
+  if ((page === 'profile' || page === 'admin') && !state.profile) {
+    page = 'home';
+  }
+  if (page === 'admin' && !isAdmin()) page = 'home';
   state.page = page;
   if (page !== 'news') state.searchQuery = '';
 }
@@ -158,6 +176,7 @@ export function closeNews(): void {
 export async function submitLogin(login: string, password: string): Promise<boolean> {
   if (state.loginPending) return false;
   state.loginError = '';
+  state.registerError = '';
   state.loginPending = true;
   try {
     const profile = await window.aura.login({ login, password });
@@ -172,6 +191,41 @@ export async function submitLogin(login: string, password: string): Promise<bool
   }
 }
 
+export async function submitRegister(login: string, password: string): Promise<boolean> {
+  if (state.loginPending) return false;
+  state.loginError = '';
+  state.registerError = '';
+  state.loginPending = true;
+  try {
+    const profile = await window.aura.register({ login, password });
+    state.profile = profile;
+    showToast(`Аккаунт создан — добро пожаловать, ${profile.name}!`);
+    return true;
+  } catch (error) {
+    state.registerError = cleanError(error);
+    return false;
+  } finally {
+    state.loginPending = false;
+  }
+}
+
+export async function saveProfile(patch: ProfilePatch): Promise<boolean> {
+  if (state.profileSaving) return false;
+  state.profileSaving = true;
+  state.profileError = '';
+  try {
+    const profile = await window.aura.updateProfile(patch);
+    state.profile = profile;
+    showToast('Профиль обновлён');
+    return true;
+  } catch (error) {
+    state.profileError = cleanError(error);
+    return false;
+  } finally {
+    state.profileSaving = false;
+  }
+}
+
 export async function logout(): Promise<void> {
   if (state.loggingOut) return;
   state.loggingOut = true;
@@ -179,6 +233,9 @@ export async function logout(): Promise<void> {
     await window.aura.logout();
     state.profile = null;
     state.loginError = '';
+    state.registerError = '';
+    state.profileError = '';
+    if (state.page === 'profile' || state.page === 'admin') state.page = 'home';
     showToast('Вы вышли из аккаунта');
   } catch (error) {
     showToast(cleanError(error), 'error');

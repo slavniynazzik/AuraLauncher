@@ -3,7 +3,8 @@ import { z } from 'zod';
 export const APP_NAME = 'AuraLauncher';
 /** Kept in sync with the root package.json; used for UI and the launcher_version JVM property. */
 export const APP_VERSION = '0.1.0';
-export const DEFAULT_SERVER_VERSION = '1.21.11';
+export const DEFAULT_SERVER_VERSION = '26.3';
+export const DEFAULT_JAVA_MAJOR = 25;
 export const MIN_MEMORY_MB = 1024;
 export const MAX_MEMORY_MB = 16384;
 export const DEFAULT_MEMORY_MB = 4096;
@@ -12,10 +13,23 @@ export const DEFAULT_MEMORY_MB = 4096;
 /* Domain models                                                       */
 /* ------------------------------------------------------------------ */
 
+export type UserRole = 'player' | 'admin';
+export type SkinModel = 'classic' | 'slim';
+
 export interface Profile {
   uuid: string;
   name: string;
+  /** `admin` unlocks the admin section; assigned by the backend, never by the renderer. */
+  role: UserRole;
+  /** Data URL (PNG 64×64) or an https URL of the player's skin. */
   skinUrl?: string;
+  skinModel?: SkinModel;
+}
+
+export interface ProfilePatch {
+  /** Empty string removes the custom skin. */
+  skinUrl?: string;
+  skinModel?: SkinModel;
 }
 
 export interface Session {
@@ -100,8 +114,10 @@ export type BackendMode = 'demo' | 'http';
 export interface BackendApi {
   readonly mode: BackendMode;
   login(login: string, password: string): Promise<Session>;
+  register(input: RegisterInput): Promise<Session>;
   refresh(refreshToken: string): Promise<Session>;
   logout(accessToken: string): Promise<void>;
+  updateProfile(accessToken: string, patch: ProfilePatch): Promise<Profile>;
   getServer(): Promise<ServerInfo>;
   getNews(): Promise<NewsItem[]>;
   getClientManifest(accessToken: string): Promise<ClientManifest>;
@@ -165,9 +181,36 @@ export interface BootstrapData {
 /* ------------------------------------------------------------------ */
 
 export const loginSchema = z.object({
-  login: z.string().trim().min(2, 'Логин слишком короткий').max(32, 'Логин слишком длинный'),
-  password: z.string().min(4, 'Пароль должен быть не короче 4 символов').max(128),
+  login: z.string().trim().min(3, 'Логин слишком короткий').max(16, 'Логин слишком длинный'),
+  password: z.string().min(6, 'Пароль должен быть не короче 6 символов').max(128),
 });
+
+export const registerSchema = z.object({
+  login: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_]{3,16}$/, 'Логин: 3–16 символов, буквы, цифры и «_»'),
+  password: z.string().min(6, 'Пароль должен быть не короче 6 символов').max(128, 'Слишком длинный пароль'),
+});
+
+const MAX_SKIN_DATA_URL = 400_000;
+
+export const profilePatchSchema = z
+  .object({
+    skinUrl: z
+      .string()
+      .max(MAX_SKIN_DATA_URL, 'Файл скина слишком большой')
+      .refine(
+        (value) =>
+          value === '' ||
+          /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(value) ||
+          /^https:\/\/[^\s]+$/i.test(value),
+        'Скин должен быть PNG-файлом или https-ссылкой',
+      ),
+    skinModel: z.enum(['classic', 'slim']),
+  })
+  .partial()
+  .strict();
 
 export const settingsPatchSchema = z
   .object({
@@ -180,6 +223,7 @@ export const settingsPatchSchema = z
   .strict();
 
 export type LoginInput = z.infer<typeof loginSchema>;
+export type RegisterInput = z.infer<typeof registerSchema>;
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;
 
 /* ------------------------------------------------------------------ */
@@ -189,8 +233,10 @@ export type SettingsPatch = z.infer<typeof settingsPatchSchema>;
 export const CHANNELS = {
   bootstrap: 'app:bootstrap',
   login: 'auth:login',
+  register: 'auth:register',
   logout: 'auth:logout',
   refreshSession: 'auth:refresh',
+  updateProfile: 'profile:update',
   refreshServer: 'server:refresh',
   play: 'launch:play',
   stop: 'launch:stop',
@@ -207,12 +253,14 @@ export const CHANNELS = {
   windowMaximizedEvent: 'window:maximized',
 } as const;
 
-/** API exposed to the renderer through the preload script. */
+/** API exposed to the renderer through the Tauri bridge (`src/app/bridge.ts`). */
 export interface AuraBridge {
   bootstrap(): Promise<BootstrapData>;
   login(input: LoginInput): Promise<Profile>;
+  register(input: RegisterInput): Promise<Profile>;
   logout(): Promise<void>;
   refreshSession(): Promise<Profile | null>;
+  updateProfile(patch: ProfilePatch): Promise<Profile>;
   refreshServer(): Promise<{ server: ServerInfo | null; news: NewsItem[] }>;
   play(): Promise<void>;
   stop(): Promise<void>;
@@ -226,6 +274,7 @@ export interface AuraBridge {
   windowToggleMaximize(): void;
   windowClose(): void;
   windowIsMaximized(): Promise<boolean>;
+  windowStartDragging(): void;
   onWindowMaximized(callback: (maximized: boolean) => void): () => void;
 }
 

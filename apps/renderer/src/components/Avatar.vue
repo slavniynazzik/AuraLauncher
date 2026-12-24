@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import type { SkinModel } from '@aura/shared';
+import SkinFace from './SkinFace.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -7,8 +9,12 @@ const props = withDefaults(
     hue?: number;
     size?: number;
     ring?: boolean;
+    skinUrl?: string;
+    /** Only used when the player has no custom skin. */
+    seed?: string;
+    skinModel?: SkinModel;
   }>(),
-  { hue: 14, size: 36, ring: false },
+  { hue: 14, size: 36, ring: false, skinUrl: undefined, seed: undefined, skinModel: 'classic' },
 );
 
 const initials = computed(() => {
@@ -28,10 +34,22 @@ const style = computed(() => ({
 </script>
 
 <template>
-  <span class="avatar" :class="{ ring }" :style="style" :title="name">{{ initials }}</span>
+  <span class="avatar-wrap" :class="{ ring }" :style="{ width: `${size}px`, height: `${size}px` }">
+    <SkinFace v-if="skinUrl" :skin-url="skinUrl" :size="size" :model="skinModel" :title="name" />
+    <span v-else class="avatar" :style="style" :title="name">{{ initials }}</span>
+  </span>
 </template>
 
 <style scoped>
+.avatar-wrap {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+}
+.avatar-wrap.ring {
+  box-shadow: 0 0 0 2px #3d1622, 0 0 0 4px rgba(255, 235, 230, 0.35);
+}
 .avatar {
   display: inline-grid;
   place-items: center;
@@ -52,7 +70,7 @@ const style = computed(() => ({
   background: radial-gradient(circle at 30% 22%, rgba(255, 255, 255, 0.35), transparent 46%);
   pointer-events: none;
 }
-.avatar.ring {
-  box-shadow: 0 0 0 2px #3d1622, 0 0 0 4px rgba(255, 235, 230, 0.35);
+.avatar-wrap.ring :deep(.skin-face) {
+  border-radius: 50%;
 }
 </style>

@@ -4,9 +4,11 @@ import AuraIcon from './components/AuraIcon.vue';
 import NewsDialog from './components/NewsDialog.vue';
 import Sidebar from './components/Sidebar.vue';
 import TopBar from './components/TopBar.vue';
+import AdminPage from './pages/AdminPage.vue';
 import DownloadsPage from './pages/DownloadsPage.vue';
 import HomePage from './pages/HomePage.vue';
 import NewsPage from './pages/NewsPage.vue';
+import ProfilePage from './pages/ProfilePage.vue';
 import SettingsPage from './pages/SettingsPage.vue';
 import { initApp, state } from './app/store';
 
@@ -50,6 +52,8 @@ function onToastInput(value: boolean): void {
             <HomePage v-if="state.page === 'home'" />
             <NewsPage v-else-if="state.page === 'news'" />
             <DownloadsPage v-else-if="state.page === 'downloads'" />
+            <ProfilePage v-else-if="state.page === 'profile'" />
+            <AdminPage v-else-if="state.page === 'admin'" />
             <SettingsPage v-else />
           </template>
         </main>
