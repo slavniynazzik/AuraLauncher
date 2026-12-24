@@ -9,6 +9,8 @@ pub struct AppPaths {
     pub settings_file: PathBuf,
     pub session_file: PathBuf,
     pub stats_file: PathBuf,
+    /// Client files delivered by the last successful launch (for cleanup).
+    pub applied_manifest_file: PathBuf,
     /// Shared, content-addressed cache (libraries, assets, Java, authlib-injector).
     pub cache_dir: PathBuf,
     pub libraries_dir: PathBuf,
@@ -52,6 +54,7 @@ pub fn get_paths_in(app_data: PathBuf, local_app_data: PathBuf) -> AppPaths {
         settings_file: user_data.join("config").join("settings.json"),
         session_file: user_data.join("config").join("session.bin"),
         stats_file: user_data.join("data").join("stats.json"),
+        applied_manifest_file: user_data.join("data").join("applied-manifest.json"),
         libraries_dir: cache_dir.join("libraries"),
         assets_dir: cache_dir.join("assets"),
         versions_dir: cache_dir.join("versions"),
@@ -81,6 +84,10 @@ mod tests {
         assert_eq!(
             paths.stats_file,
             PathBuf::from("C:/Roaming/AuraLauncher/data/stats.json")
+        );
+        assert_eq!(
+            paths.applied_manifest_file,
+            PathBuf::from("C:/Roaming/AuraLauncher/data/applied-manifest.json")
         );
         assert_eq!(
             paths.instance_dir,

@@ -1,21 +1,24 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use aura_shared::{
-    BackendApi, BackendError, BackendMode, ClientFile, ClientManifest, LauncherConfig, NewsIcon,
-    NewsItem, PlayerInfo, Profile, ProfilePatch, RegisterInput, ServerInfo, Session, SkinModel,
-    UserRole,
+    is_valid_client_file_path, is_valid_http_url, is_valid_register_login, BackendApi, BackendError,
+    BackendMode, ClientFile, ClientManifest, LauncherConfig, NewClientFile, NewsIcon, NewsItem,
+    OnlinePlayer, PlayerInfo, Profile, ProfilePatch, RegisterInput, ServerInfo, ServerStats, Session,
+    SkinModel, UserRole, Whitelist, WhitelistEntry, MAX_CLIENT_FILE_UPLOAD_BYTES,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use md5::Md5;
 use rand::RngCore;
 use scrypt::Params;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const LOGIN_MIN_LEN: usize = 3;
 const SCRYPT_LOG_N: u8 = 14;
@@ -143,6 +146,268 @@ fn default_config() -> LauncherConfig {
         version: "26.3".to_string(),
         java_major: 25,
         memory_mb: 4096,
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Demo admin data: client files, whitelist, simulated Newspaper stats */
+/* ------------------------------------------------------------------ */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredClientFile {
+    path: String,
+    sha1: String,
+    size: u64,
+    /// Blob id served by the embedded loopback HTTP file server.
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientFilesFile {
+    #[serde(default)]
+    revision: u64,
+    #[serde(default)]
+    files: Vec<StoredClientFile>,
+}
+
+#[derive(Default)]
+struct DemoFiles {
+    revision: u64,
+    files: Vec<StoredClientFile>,
+    /// Blob contents kept in memory when the backend has no data directory (tests).
+    memory: HashMap<String, Vec<u8>>,
+    server_base: Option<String>,
+}
+
+fn is_safe_file_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn offline_uuid(name: &str) -> String {
+    let mut hasher = Md5::new();
+    hasher.update(format!("OfflinePlayer:{name}").as_bytes());
+    let mut bytes: [u8; 16] = hasher.finalize().into();
+    bytes[6] = (bytes[6] & 0x0f) | 0x30;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = hex::encode(bytes);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+fn default_whitelist() -> Whitelist {
+    let now = now_ms();
+    let entries = default_server()
+        .players
+        .into_iter()
+        .enumerate()
+        .map(|(index, player)| WhitelistEntry {
+            uuid: offline_uuid(&player.name),
+            name: player.name,
+            added_at: now - (index as i64 + 1) * 3 * 86_400_000,
+        })
+        .collect();
+    Whitelist {
+        enabled: true,
+        entries,
+    }
+}
+
+fn sort_whitelist(whitelist: &mut Whitelist) {
+    whitelist.entries.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+}
+
+fn write_json_file<T: Serialize>(file: &Path, value: &T) -> std::io::Result<()> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
+    let tmp = PathBuf::from(format!("{}.tmp", file.to_string_lossy()));
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, file)
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+const DEMO_EXTRA_PLAYERS: [&str; 44] = [
+    "Alex", "Steve", "Diamond", "Shadow", "Ghost", "Blaze", "Frost", "Ender", "Creeper", "Zombie",
+    "Skeleton", "Spider", "Piglin", "Warden", "Sculk", "Copper", "Amethyst", "Ocean", "Forest",
+    "Desert", "Nether", "Enderman", "Shulker", "Pearl", "Beacon", "Anvil", "Redstone", "Piston",
+    "Obsidian", "Quartz", "Emerald", "Lapis", "Ruby", "Topaz", "Nimbus", "Storm", "Cloud", "Ember",
+    "Flame", "Glacier", "Tundra", "Jungle", "Mesa", "Swamp",
+];
+
+fn demo_online_players(now: i64) -> Vec<OnlinePlayer> {
+    let server = default_server();
+    let mut names: Vec<String> = server
+        .players
+        .into_iter()
+        .filter(|player| player.online)
+        .map(|player| player.name)
+        .collect();
+    for name in DEMO_EXTRA_PLAYERS {
+        if names.len() >= server.online as usize {
+            break;
+        }
+        if !names.iter().any(|existing| existing.eq_ignore_ascii_case(name)) {
+            names.push(name.to_string());
+        }
+    }
+    let bucket = now.div_euclid(10_000).max(0) as usize;
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| OnlinePlayer {
+            name,
+            ping_ms: 18 + ((index * 37 + bucket) % 118) as u32,
+        })
+        .collect()
+}
+
+fn demo_server_stats(started_at: i64, now: i64) -> ServerStats {
+    let server = default_server();
+    let bucket = now.div_euclid(10_000).max(0);
+    let players = demo_online_players(now);
+    let elapsed = ((now - started_at).max(0) / 1000) as u64;
+    ServerStats {
+        source: "newspaper".to_string(),
+        simulated: true,
+        connected: true,
+        tps: round2(20.0 - 0.08 - (bucket % 5) as f64 * 0.03),
+        mspt: round2(22.0 + (bucket % 9) as f64 * 1.7),
+        uptime_seconds: 5 * 86_400 + 7 * 3_600 + elapsed,
+        online: players.len() as u32,
+        max_online: server.max_online,
+        players,
+        memory_used_mb: 5120 + (bucket % 13) as u64 * 48,
+        memory_max_mb: 8192,
+        java_version: "25".to_string(),
+        server_version: format!("Fabric {} / Paper {}", server.version, server.version),
+        updated_at: now,
+    }
+}
+
+/// Fetches an administrator-provided URL into memory (bounded to 32 MiB).
+async fn fetch_remote_file(url: &str) -> Result<Vec<u8>, BackendError> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(90))
+        .user_agent("AuraLauncher/0.1")
+        .build()
+        .map_err(|_| BackendError::new("Не удалось подготовить загрузку файла", 500))?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| BackendError::new("Не удалось скачать файл по ссылке", 502))?;
+    if !response.status().is_success() {
+        return Err(BackendError::new(
+            format!("Сервер файла ответил HTTP {}", response.status().as_u16()),
+            502,
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length as usize > MAX_CLIENT_FILE_UPLOAD_BYTES)
+    {
+        return Err(BackendError::new("Файл больше 32 МБ", 413));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| BackendError::new("Не удалось прочитать файл по ссылке", 502))?
+    {
+        if bytes.len() + chunk.len() > MAX_CLIENT_FILE_UPLOAD_BYTES {
+            return Err(BackendError::new("Файл больше 32 МБ", 413));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// Minimal HTTP server for demo client files on 127.0.0.1 (random port).
+async fn serve_demo_files(
+    listener: tokio::net::TcpListener,
+    files_dir: Option<PathBuf>,
+    files: Arc<Mutex<DemoFiles>>,
+) {
+    loop {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            break;
+        };
+        let files_dir = files_dir.clone();
+        let files = Arc::clone(&files);
+        tokio::spawn(async move {
+            let mut request = Vec::new();
+            let mut buf = [0u8; 2048];
+            loop {
+                let read = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
+                    Err(_) | Ok(Ok(0)) => break,
+                    Ok(Ok(read)) => read,
+                    Ok(Err(_)) => return,
+                };
+                request.extend_from_slice(&buf[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") || request.len() >= 16 * 1024 {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request);
+            let mut parts = text.lines().next().unwrap_or("").split_whitespace();
+            let method = parts.next().unwrap_or("");
+            let target = parts.next().unwrap_or("");
+            let id = if method == "GET" {
+                target
+                    .strip_prefix("/demo-files/")
+                    .filter(|id| is_safe_file_id(id))
+            } else {
+                None
+            };
+            let bytes = match id {
+                Some(id) => match &files_dir {
+                    Some(dir) => tokio::fs::read(dir.join(format!("{id}.bin"))).await.ok(),
+                    None => files
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .memory
+                        .get(id)
+                        .cloned(),
+                },
+                None => None,
+            };
+            let head = match &bytes {
+                Some(bytes) => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                ),
+                None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            };
+            let _ = stream.write_all(head.as_bytes()).await;
+            if let Some(bytes) = bytes {
+                let _ = stream.write_all(&bytes).await;
+            }
+            let _ = stream.shutdown().await;
+        });
     }
 }
 
@@ -326,19 +591,81 @@ fn parse_accounts(raw: &str) -> Vec<(String, DemoAccount)> {
 pub struct DemoBackend {
     accounts: Mutex<HashMap<String, DemoAccount>>,
     accounts_file: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    files_dir: Option<PathBuf>,
     server: ServerInfo,
     news: Vec<NewsItem>,
     config: LauncherConfig,
+    started_at: i64,
+    files: Arc<Mutex<DemoFiles>>,
+    whitelist: Mutex<Whitelist>,
 }
 
 impl DemoBackend {
     pub fn new(accounts_file: Option<PathBuf>) -> Self {
+        let data_dir = accounts_file
+            .as_ref()
+            .and_then(|file| file.parent())
+            .map(Path::to_path_buf);
+        let files_dir = data_dir.as_ref().map(|dir| dir.join("client-files"));
+
+        let mut files = DemoFiles::default();
+        if let Some(dir) = &data_dir {
+            if let Ok(raw) = std::fs::read_to_string(dir.join("client-files.json")) {
+                if let Ok(parsed) = serde_json::from_str::<ClientFilesFile>(&raw) {
+                    files.revision = parsed.revision;
+                    for entry in parsed.files {
+                        if !is_safe_file_id(&entry.id) {
+                            continue;
+                        }
+                        let blob_exists = files_dir
+                            .as_ref()
+                            .is_some_and(|blobs| blobs.join(format!("{}.bin", entry.id)).is_file());
+                        if blob_exists {
+                            files.files.push(entry);
+                        }
+                    }
+                }
+            }
+        }
+        files
+            .files
+            .sort_by(|a, b| a.path.to_ascii_lowercase().cmp(&b.path.to_ascii_lowercase()));
+
+        let whitelist = if let Some(dir) = &data_dir {
+            let whitelist_file = dir.join("whitelist.json");
+            match std::fs::read_to_string(&whitelist_file)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Whitelist>(&raw).ok())
+            {
+                Some(mut loaded) => {
+                    sort_whitelist(&mut loaded);
+                    loaded
+                }
+                None => {
+                    let mut seeded = default_whitelist();
+                    sort_whitelist(&mut seeded);
+                    let _ = write_json_file(&whitelist_file, &seeded);
+                    seeded
+                }
+            }
+        } else {
+            let mut seeded = default_whitelist();
+            sort_whitelist(&mut seeded);
+            seeded
+        };
+
         let backend = Self {
             accounts: Mutex::new(HashMap::new()),
             accounts_file,
+            data_dir,
+            files_dir,
             server: default_server(),
             news: default_news(),
             config: default_config(),
+            started_at: now_ms(),
+            files: Arc::new(Mutex::new(files)),
+            whitelist: Mutex::new(whitelist),
         };
 
         {
@@ -392,6 +719,145 @@ impl DemoBackend {
         if let Err(error) = save_accounts(file, accounts) {
             eprintln!("[aura] Не удалось сохранить демо-аккаунты: {error}");
         }
+    }
+
+    fn lock_files(&self) -> MutexGuard<'_, DemoFiles> {
+        self.files
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_whitelist(&self) -> MutexGuard<'_, Whitelist> {
+        self.whitelist
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn require_admin(&self, access_token: &str) -> Result<DemoAccount, BackendError> {
+        let Some(uuid) = Self::token_uuid(access_token) else {
+            return Err(BackendError::new("Требуется авторизация", 401));
+        };
+        let account = {
+            let accounts = self.lock_accounts();
+            Self::account_by_uuid(&accounts, &uuid)
+        };
+        match account {
+            Some(account) if account.role == UserRole::Admin => Ok(account),
+            Some(_) => Err(BackendError::new(
+                "Доступ запрещён: требуется роль администратора",
+                403,
+            )),
+            None => Err(BackendError::new("Требуется авторизация", 401)),
+        }
+    }
+
+    fn ensure_file_server(&self) -> Result<String, BackendError> {
+        let mut files = self.lock_files();
+        if let Some(base) = &files.server_base {
+            return Ok(base.clone());
+        }
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Err(BackendError::new("Локальный сервер файлов недоступен", 500));
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|error| BackendError::new(format!("Не удалось запустить сервер файлов: {error}"), 500))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|error| BackendError::new(format!("Не удалось запустить сервер файлов: {error}"), 500))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|error| BackendError::new(format!("Не удалось запустить сервер файлов: {error}"), 500))?;
+        let listener = tokio::net::TcpListener::from_std(listener)
+            .map_err(|error| BackendError::new(format!("Не удалось запустить сервер файлов: {error}"), 500))?;
+        let shared = Arc::clone(&self.files);
+        let files_dir = self.files_dir.clone();
+        tokio::spawn(serve_demo_files(listener, files_dir, shared));
+        let base = format!("http://{addr}");
+        files.server_base = Some(base.clone());
+        Ok(base)
+    }
+
+    fn build_manifest(&self) -> Result<ClientManifest, BackendError> {
+        let has_files = !self.lock_files().files.is_empty();
+        let base = if has_files {
+            Some(self.ensure_file_server()?)
+        } else {
+            None
+        };
+        let files = self.lock_files();
+        let mut list: Vec<ClientFile> = files
+            .files
+            .iter()
+            .map(|stored| ClientFile {
+                path: stored.path.clone(),
+                url: format!(
+                    "{}/demo-files/{}",
+                    base.as_deref().unwrap_or(""),
+                    stored.id
+                ),
+                sha1: stored.sha1.clone(),
+                size: stored.size,
+            })
+            .collect();
+        list.sort_by(|a, b| a.path.to_ascii_lowercase().cmp(&b.path.to_ascii_lowercase()));
+        let version = if files.revision == 0 {
+            self.config.version.clone()
+        } else {
+            format!("{}+rev{}", self.config.version, files.revision)
+        };
+        Ok(ClientManifest {
+            version,
+            files: list,
+        })
+    }
+
+    fn persist_files_locked(&self, files: &DemoFiles) -> Result<(), BackendError> {
+        let Some(dir) = &self.data_dir else {
+            return Ok(());
+        };
+        let data = ClientFilesFile {
+            revision: files.revision,
+            files: files.files.clone(),
+        };
+        write_json_file(&dir.join("client-files.json"), &data)
+            .map_err(|error| BackendError::new(format!("Не удалось сохранить список файлов: {error}"), 500))
+    }
+
+    fn write_blob(&self, id: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        match &self.files_dir {
+            Some(dir) => {
+                std::fs::create_dir_all(dir)
+                    .map_err(|error| BackendError::new(format!("Не удалось сохранить файл: {error}"), 500))?;
+                let target = dir.join(format!("{id}.bin"));
+                let tmp = dir.join(format!("{id}.bin.tmp"));
+                std::fs::write(&tmp, bytes)
+                    .and_then(|_| std::fs::rename(&tmp, &target))
+                    .map_err(|error| BackendError::new(format!("Не удалось сохранить файл: {error}"), 500))
+            }
+            None => {
+                self.lock_files().memory.insert(id.to_string(), bytes.to_vec());
+                Ok(())
+            }
+        }
+    }
+
+    fn remove_blob(&self, id: &str) {
+        match &self.files_dir {
+            Some(dir) => {
+                let _ = std::fs::remove_file(dir.join(format!("{id}.bin")));
+            }
+            None => {
+                self.lock_files().memory.remove(id);
+            }
+        }
+    }
+
+    fn persist_whitelist(&self, whitelist: &Whitelist) -> Result<(), BackendError> {
+        let Some(dir) = &self.data_dir else {
+            return Ok(());
+        };
+        write_json_file(&dir.join("whitelist.json"), whitelist)
+            .map_err(|error| BackendError::new(format!("Не удалось сохранить whitelist: {error}"), 500))
     }
 
     fn account_by_uuid(accounts: &HashMap<String, DemoAccount>, uuid: &str) -> Option<DemoAccount> {
@@ -579,14 +1045,219 @@ impl BackendApi for DemoBackend {
         if access_token.is_empty() {
             return Err("Требуется авторизация".into());
         }
-        Ok(ClientManifest {
-            version: self.config.version.clone(),
-            files: Vec::<ClientFile>::new(),
-        })
+        self.build_manifest()
     }
 
     async fn get_launcher_config(&self) -> Result<LauncherConfig, BackendError> {
         Ok(self.config.clone())
+    }
+
+    async fn get_client_files(&self, access_token: &str) -> Result<ClientManifest, BackendError> {
+        self.require_admin(access_token)?;
+        delay(80).await;
+        self.build_manifest()
+    }
+
+    async fn add_client_file(
+        &self,
+        access_token: &str,
+        input: &NewClientFile,
+    ) -> Result<ClientManifest, BackendError> {
+        self.require_admin(access_token)?;
+        let path = input.path.trim();
+        if !is_valid_client_file_path(path) {
+            return Err(BackendError::new(
+                "Путь файла: mods/<имя>.jar или resourcepacks/<имя>.zip",
+                400,
+            ));
+        }
+        let bytes = match (&input.url, &input.content) {
+            (Some(url), None) => {
+                if !is_valid_http_url(url) {
+                    return Err(BackendError::new(
+                        "Ссылка должна начинаться с http:// или https://",
+                        400,
+                    ));
+                }
+                delay(120).await;
+                fetch_remote_file(url).await?
+            }
+            (None, Some(bytes)) => {
+                delay(160).await;
+                bytes.clone()
+            }
+            _ => {
+                return Err(BackendError::new(
+                    "Укажите ссылку на файл или его содержимое",
+                    400,
+                ))
+            }
+        };
+        if bytes.is_empty() {
+            return Err(BackendError::new("Файл пустой", 400));
+        }
+        if bytes.len() > MAX_CLIENT_FILE_UPLOAD_BYTES {
+            return Err(BackendError::new("Файл больше 32 МБ", 413));
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let sha1 = hex::encode(Sha1::digest(&bytes));
+        let size = bytes.len() as u64;
+        self.write_blob(&id, &bytes)?;
+        let stored = StoredClientFile {
+            path: path.to_string(),
+            sha1,
+            size,
+            id: id.clone(),
+            source_url: input.url.clone(),
+        };
+        let replaced = {
+            let mut files = self.lock_files();
+            let prev_revision = files.revision;
+            let prev_files = files.files.clone();
+            let index = files
+                .files
+                .iter()
+                .position(|entry| entry.path.eq_ignore_ascii_case(&stored.path));
+            if let Some(index) = index {
+                files.files.remove(index);
+            }
+            files.files.push(stored);
+            files.files.sort_by(|a, b| {
+                a.path
+                    .to_ascii_lowercase()
+                    .cmp(&b.path.to_ascii_lowercase())
+                    .then_with(|| a.path.cmp(&b.path))
+            });
+            files.revision = files.revision.saturating_add(1);
+            if let Err(error) = self.persist_files_locked(&files) {
+                files.revision = prev_revision;
+                files.files = prev_files;
+                drop(files);
+                self.remove_blob(&id);
+                return Err(error);
+            }
+            index.map(|index| prev_files[index].id.clone())
+        };
+        if let Some(old_id) = replaced {
+            if old_id != id {
+                self.remove_blob(&old_id);
+            }
+        }
+        self.build_manifest()
+    }
+
+    async fn remove_client_file(
+        &self,
+        access_token: &str,
+        path: &str,
+    ) -> Result<ClientManifest, BackendError> {
+        self.require_admin(access_token)?;
+        let path = path.trim();
+        if !is_valid_client_file_path(path) {
+            return Err(BackendError::new("Некорректный путь файла", 400));
+        }
+        delay(100).await;
+        let removed_id = {
+            let mut files = self.lock_files();
+            let Some(index) = files
+                .files
+                .iter()
+                .position(|entry| entry.path == path || entry.path.eq_ignore_ascii_case(path))
+            else {
+                return Err(BackendError::new("Файл не найден в манифесте", 404));
+            };
+            let prev_revision = files.revision;
+            let prev_files = files.files.clone();
+            let removed = files.files.remove(index);
+            files.revision = files.revision.saturating_add(1);
+            if let Err(error) = self.persist_files_locked(&files) {
+                files.revision = prev_revision;
+                files.files = prev_files;
+                return Err(error);
+            }
+            removed.id
+        };
+        self.remove_blob(&removed_id);
+        self.build_manifest()
+    }
+
+    async fn get_server_stats(&self, access_token: &str) -> Result<ServerStats, BackendError> {
+        self.require_admin(access_token)?;
+        delay(140).await;
+        Ok(demo_server_stats(self.started_at, now_ms()))
+    }
+
+    async fn get_whitelist(&self, access_token: &str) -> Result<Whitelist, BackendError> {
+        self.require_admin(access_token)?;
+        delay(80).await;
+        Ok(self.lock_whitelist().clone())
+    }
+
+    async fn add_whitelist_entry(
+        &self,
+        access_token: &str,
+        name: &str,
+    ) -> Result<Whitelist, BackendError> {
+        self.require_admin(access_token)?;
+        let name = name.trim();
+        if !is_valid_register_login(name) {
+            return Err(BackendError::new(
+                "Ник: 3–16 символов, латинские буквы, цифры и «_»",
+                400,
+            ));
+        }
+        delay(120).await;
+        let mut whitelist = self.lock_whitelist();
+        if whitelist
+            .entries
+            .iter()
+            .any(|entry| entry.name.eq_ignore_ascii_case(name))
+        {
+            return Err(BackendError::new("Игрок уже добавлен в whitelist", 409));
+        }
+        let previous = whitelist.entries.clone();
+        whitelist.entries.push(WhitelistEntry {
+            name: name.to_string(),
+            uuid: offline_uuid(name),
+            added_at: now_ms(),
+        });
+        sort_whitelist(&mut whitelist);
+        if let Err(error) = self.persist_whitelist(&whitelist) {
+            whitelist.entries = previous;
+            return Err(error);
+        }
+        Ok(whitelist.clone())
+    }
+
+    async fn remove_whitelist_entry(
+        &self,
+        access_token: &str,
+        name: &str,
+    ) -> Result<Whitelist, BackendError> {
+        self.require_admin(access_token)?;
+        let name = name.trim();
+        if !is_valid_register_login(name) {
+            return Err(BackendError::new(
+                "Ник: 3–16 символов, латинские буквы, цифры и «_»",
+                400,
+            ));
+        }
+        delay(100).await;
+        let mut whitelist = self.lock_whitelist();
+        let Some(index) = whitelist
+            .entries
+            .iter()
+            .position(|entry| entry.name.eq_ignore_ascii_case(name))
+        else {
+            return Err(BackendError::new("Игрок не найден в whitelist", 404));
+        };
+        let previous = whitelist.entries.clone();
+        whitelist.entries.remove(index);
+        if let Err(error) = self.persist_whitelist(&whitelist) {
+            whitelist.entries = previous;
+            return Err(error);
+        }
+        Ok(whitelist.clone())
     }
 }
 

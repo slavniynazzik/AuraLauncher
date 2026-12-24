@@ -87,6 +87,49 @@ export interface ClientManifest {
   files: ClientFile[];
 }
 
+/** Input of `addClientFile`: either a direct URL or uploaded bytes (base64). */
+export interface NewClientFile {
+  path: string;
+  url?: string;
+  contentBase64?: string;
+}
+
+export interface OnlinePlayer {
+  name: string;
+  pingMs: number;
+}
+
+/** Server telemetry aggregated from the Newspaper plugin (simulated in demo mode). */
+export interface ServerStats {
+  source: string;
+  simulated: boolean;
+  connected: boolean;
+  tps: number;
+  mspt: number;
+  uptimeSeconds: number;
+  online: number;
+  maxOnline: number;
+  players: OnlinePlayer[];
+  memoryUsedMb: number;
+  memoryMaxMb: number;
+  javaVersion: string;
+  serverVersion: string;
+  /** Unix epoch (ms) of the sample. */
+  updatedAt: number;
+}
+
+export interface WhitelistEntry {
+  name: string;
+  uuid: string;
+  /** Unix epoch (ms). */
+  addedAt: number;
+}
+
+export interface Whitelist {
+  enabled: boolean;
+  entries: WhitelistEntry[];
+}
+
 export interface LauncherConfig {
   version: string;
   javaMajor: number;
@@ -122,6 +165,13 @@ export interface BackendApi {
   getNews(): Promise<NewsItem[]>;
   getClientManifest(accessToken: string): Promise<ClientManifest>;
   getLauncherConfig(): Promise<LauncherConfig>;
+  getClientFiles(accessToken: string): Promise<ClientManifest>;
+  addClientFile(accessToken: string, input: NewClientFile): Promise<ClientManifest>;
+  removeClientFile(accessToken: string, path: string): Promise<ClientManifest>;
+  getServerStats(accessToken: string): Promise<ServerStats>;
+  getWhitelist(accessToken: string): Promise<Whitelist>;
+  addWhitelistEntry(accessToken: string, name: string): Promise<Whitelist>;
+  removeWhitelistEntry(accessToken: string, name: string): Promise<Whitelist>;
 }
 
 /* ------------------------------------------------------------------ */
@@ -227,6 +277,68 @@ export type RegisterInput = z.infer<typeof registerSchema>;
 export type SettingsPatch = z.infer<typeof settingsPatchSchema>;
 
 /* ------------------------------------------------------------------ */
+/* Admin validation schemas (IPC boundary)                             */
+/* ------------------------------------------------------------------ */
+
+export const MAX_CLIENT_FILE_UPLOAD_BYTES = 32 * 1024 * 1024;
+export const MAX_CLIENT_FILE_BASE64_LENGTH = Math.ceil(MAX_CLIENT_FILE_UPLOAD_BYTES / 3) * 4;
+
+const CLIENT_FILE_EXT: Record<string, string> = { mods: '.jar', resourcepacks: '.zip' };
+
+/** Mirrors `is_valid_client_file_path` in `crates/shared`. */
+export function isValidClientFilePath(path: string): boolean {
+  if (path.length < 6 || path.length > 200 || path.includes('\\')) return false;
+  const slash = path.indexOf('/');
+  if (slash < 0) return false;
+  const dir = path.slice(0, slash);
+  const file = path.slice(slash + 1);
+  const ext = CLIENT_FILE_EXT[dir];
+  if (!ext || !file || file.includes('/')) return false;
+  if (!file.toLowerCase().endsWith(ext)) return false;
+  const stem = file.slice(0, file.length - ext.length);
+  if (!stem || stem.startsWith('.') || stem.endsWith('.') || stem.endsWith(' ')) return false;
+  return /^[A-Za-z0-9_\-.+() ]+$/.test(stem);
+}
+
+const clientFilePathSchema = z
+  .string()
+  .trim()
+  .refine(isValidClientFilePath, 'Путь файла: mods/<имя>.jar или resourcepacks/<имя>.zip');
+
+export const newClientFileSchema = z
+  .object({
+    path: clientFilePathSchema,
+    url: z
+      .string()
+      .trim()
+      .max(2048, 'Слишком длинная ссылка')
+      .url('Некорректная ссылка')
+      .refine((value) => /^https?:\/\//i.test(value), 'Ссылка должна начинаться с http:// или https://')
+      .optional(),
+    contentBase64: z
+      .string()
+      .min(1, 'Некорректные данные файла')
+      .max(MAX_CLIENT_FILE_BASE64_LENGTH, 'Файл больше 32 МБ — загрузите его по ссылке')
+      .regex(/^[A-Za-z0-9+/]+={0,2}$/, 'Некорректные данные файла')
+      .optional(),
+  })
+  .strict()
+  .refine((value) => Boolean(value.url) !== Boolean(value.contentBase64), {
+    message: 'Укажите ссылку на файл или его содержимое',
+  });
+
+export const clientFilePathPayloadSchema = z.object({ path: clientFilePathSchema }).strict();
+
+export const whitelistPayloadSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9_]{3,16}$/, 'Ник: 3–16 символов, латинские буквы, цифры и «_»'),
+  })
+  .strict();
+
+/* ------------------------------------------------------------------ */
 /* IPC channels                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -241,6 +353,13 @@ export const CHANNELS = {
   play: 'launch:play',
   stop: 'launch:stop',
   updateSettings: 'settings:update',
+  adminClientFiles: 'admin:client-files',
+  adminAddClientFile: 'admin:add-client-file',
+  adminRemoveClientFile: 'admin:remove-client-file',
+  adminServerStats: 'admin:server-stats',
+  adminWhitelist: 'admin:whitelist',
+  adminWhitelistAdd: 'admin:whitelist-add',
+  adminWhitelistRemove: 'admin:whitelist-remove',
   getLogs: 'launch:logs',
   launchEvent: 'launch:event',
   logEvent: 'launch:log',
@@ -265,6 +384,13 @@ export interface AuraBridge {
   play(): Promise<void>;
   stop(): Promise<void>;
   updateSettings(patch: SettingsPatch): Promise<Settings>;
+  getClientFiles(): Promise<ClientManifest>;
+  addClientFile(input: NewClientFile): Promise<ClientManifest>;
+  removeClientFile(path: string): Promise<ClientManifest>;
+  getServerStats(): Promise<ServerStats>;
+  getWhitelist(): Promise<Whitelist>;
+  addWhitelistEntry(name: string): Promise<Whitelist>;
+  removeWhitelistEntry(name: string): Promise<Whitelist>;
   getLogs(): Promise<LogLine[]>;
   onLaunchEvent(callback: (state: LaunchState) => void): () => void;
   onLog(callback: (line: LogLine) => void): () => void;

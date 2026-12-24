@@ -186,6 +186,7 @@ function primary(): void {
 }
 .info-title {
   font-size: 16.5px;
+  line-height: 24px;
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--text);
@@ -198,6 +199,7 @@ function primary(): void {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  min-height: 26px;
 }
 .mini-chip {
   flex: none;
@@ -206,6 +208,7 @@ function primary(): void {
   background: rgba(255, 233, 226, 0.1);
   border: 1px solid var(--stroke);
   font-size: 10.5px;
+  line-height: 16px;
   font-weight: 700;
   color: rgba(255, 236, 230, 0.86);
   white-space: nowrap;
@@ -230,22 +233,24 @@ function primary(): void {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 2px;
+  gap: 8px;
   min-width: 0;
   text-align: right;
 }
 .right-main {
   font-size: 13px;
+  line-height: 24px;
   font-weight: 800;
   color: var(--text);
   white-space: nowrap;
 }
 .right-sub {
   font-size: 11px;
+  line-height: 26px;
   font-weight: 500;
   color: var(--faint);
   white-space: nowrap;
-  max-width: 190px;
+  max-width: 210px;
   overflow: hidden;
   text-overflow: ellipsis;
 }

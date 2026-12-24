@@ -71,6 +71,45 @@ describe('Tauri bridge', () => {
     );
   });
 
+  it('maps admin panel calls to validated Rust commands', async () => {
+    const bridge = createTauriBridge();
+
+    await bridge.getClientFiles();
+    expect(invoke).toHaveBeenLastCalledWith('admin_client_files');
+
+    await bridge.addClientFile({ path: 'mods/a.jar', url: 'https://cdn.example/a.jar' });
+    expect(invoke).toHaveBeenLastCalledWith('admin_add_client_file', {
+      payload: { path: 'mods/a.jar', url: 'https://cdn.example/a.jar' },
+    });
+
+    await bridge.removeClientFile('mods/a.jar');
+    expect(invoke).toHaveBeenLastCalledWith('admin_remove_client_file', {
+      payload: { path: 'mods/a.jar' },
+    });
+
+    await bridge.getServerStats();
+    expect(invoke).toHaveBeenLastCalledWith('admin_server_stats');
+
+    await bridge.getWhitelist();
+    expect(invoke).toHaveBeenLastCalledWith('admin_whitelist');
+
+    await bridge.addWhitelistEntry('Steve_1');
+    expect(invoke).toHaveBeenLastCalledWith('admin_whitelist_add', { payload: { name: 'Steve_1' } });
+
+    await bridge.removeWhitelistEntry('Steve_1');
+    expect(invoke).toHaveBeenLastCalledWith('admin_whitelist_remove', { payload: { name: 'Steve_1' } });
+
+    expect(CHANNELS).toMatchObject({
+      adminClientFiles: 'admin:client-files',
+      adminAddClientFile: 'admin:add-client-file',
+      adminRemoveClientFile: 'admin:remove-client-file',
+      adminServerStats: 'admin:server-stats',
+      adminWhitelist: 'admin:whitelist',
+      adminWhitelistAdd: 'admin:whitelist-add',
+      adminWhitelistRemove: 'admin:whitelist-remove',
+    });
+  });
+
   it('exposes window controls and drag start as fire-and-forget commands', async () => {
     const bridge = createTauriBridge();
     bridge.windowMinimize();

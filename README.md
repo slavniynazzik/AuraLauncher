@@ -6,7 +6,8 @@
 
 - Регистрация и вход по логину и паролю прямо в лаунчере; сессия хранится зашифрованной средствами Windows (DPAPI, `CryptProtectData`) в Rust-ядре.
 - Личный кабинет: скин (загрузка PNG 64×64 или https-ссылка), тип скина Classic/Slim, данные аккаунта, роль и статистика.
-- Два встроенных админ-аккаунта в демо-режиме (`Admin` и `Owner`) с отдельной вкладкой «Админ-панель» (доступна только роли `admin`).
+- Два встроенных админ-аккаунта в демо-режиме (`Admin` и `Owner`) с отдельной вкладкой «Админ-панель» (доступна только роли `admin`): файлы клиента (моды `.jar` и текстурпаки `.zip` по ссылке или загрузкой до 32 МБ), статистика сервера из плагина Newspaper (TPS, MSPT, память, аптайм, игроки онлайн) и whitelist.
+- Очистка устаревших файлов клиента: после успешной синхронизации манифеста лаунчер удаляет из инстанса файлы, которые ранее применялись, но исчезли из `client/manifest` (список хранится в `data/applied-manifest.json`).
 - Запуск Minecraft 26.3 с Fabric Loader (последний стабильный билд из Fabric Meta, `fabric-loader-0.20.1-26.3`) и Java 25, быстрый вход на сервер через `--quickPlayMultiplayer` (фолбэк `--server/--port` для старых версий).
 - Автоматическая загрузка Temurin JRE 25, библиотек, ассетов, клиента и библиотек Fabric Loader с проверкой SHA-1; докачка, ретраи и атомарная запись файлов.
 - Поддержка `authlib-injector` (закреплён v1.2.8, SHA-256 проверяется) для входа через собственный Yggdrasil-бэкенд.
@@ -94,6 +95,8 @@ scripts/
 | Что | Путь |
 | --- | --- |
 | Настройки, сессия, статистика, инстанс | `%APPDATA%\AuraLauncher\` (`config/settings.json`, `config/session.bin`, `data/stats.json`, `instances/main`) |
+| Демо-данные админки | `%APPDATA%\AuraLauncher\data\` (`client-files.json`, `client-files/<id>.bin`, `whitelist.json`) |
+| Применённые файлы клиента | `%APPDATA%\AuraLauncher\data\applied-manifest.json` |
 | Общий кэш | `%LOCALAPPDATA%\AuraLauncher\cache\` (`libraries`, `assets`, `versions`, `java`, `authlib`) |
 | Нативы | `%APPDATA%\AuraLauncher\instances\main\natives` |
 | Профиль WebView2 | `%LOCALAPPDATA%\ru.auracraft.launcher\EBWebView` |
@@ -107,10 +110,12 @@ scripts/
 - работает регистрация (логин 3–16 символов: латинские буквы, цифры, `_`; пароль от 6 символов) и вход; пароли хранятся только как `scrypt`-хеши;
 - аккаунты, роли и скины сохраняются в `%APPDATA%\AuraLauncher\data\demo-accounts.json`;
 - при первом запуске создаются два админ-аккаунта: **`Admin` / `AuraAdmin2026!`** и **`Owner` / `AuraOwner2026!`** (роль `admin`); обычные зарегистрированные аккаунты получают роль `player`;
-- новости и сервер — фиксированные данные, `client/manifest` пуст, а игра запускается без `authlib-injector` (обычный офлайн-профиль);
-- refresh-токен самодостаточен, поэтому сессия сохраняется между перезапусками.
+- новости и сервер — фиксированные данные, а игра запускается без `authlib-injector` (обычный офлайн-профиль);
+- refresh-токен самодостаточен, поэтому сессия сохраняется между перезапусками;
+- админ-функции полностью работают локально: файлы клиента (`client-files.json`, blob-файлы `data/client-files/<id>.bin`) раздаются встроенным loopback HTTP-сервером `127.0.0.1:<порт>/demo-files/<id>` (порт выбирается случайно при старте) — существующий загрузчик скачивает их без изменений, а версия манифеста получает вид `26.3+rev<N>`; при добавлении по ссылке файл реально скачивается с указанного http(s)-адреса (до 32 МБ), при загрузке — принимается Base64;
+- whitelist хранится в `data/whitelist.json` (при первом запуске заполняется демо-игроками), статистика Newspaper эмулируется с пометкой `simulated: true` и источником `newspaper`, обновляясь при каждом запросе.
 
-Роль `admin` открывает в боковом меню вкладку «Админ-панель». Сейчас это каркас под будущие функции (игроки, новости, сервер, модерация); в HTTP-режиме роль выдаёт бэкенд, клиент лишь отображает её.
+Роль `admin` открывает в боковом меню вкладку «Админ-панель» с тремя разделами: файлы клиента (добавление/удаление, автоочистка у игроков при следующем запуске), статистика сервера (Newspaper, автообновление раз в 30 с) и whitelist (добавление/удаление игроков). В HTTP-режиме роль выдаёт только бэкенд, клиент лишь отображает её; все админ-методы требуют Bearer-токен администратора и проверяются как в Rust-ядре, так и на бэкенде.
 
 При указании `http(s)://…` в настройках включается `HttpBackendApi`. Контракт:
 
@@ -125,8 +130,15 @@ scripts/
 | `GET /v1/news` | Новости | `NewsItem[]` |
 | `GET /v1/client/manifest` | Файлы клиента (Bearer access-токен) | `{ version, files: [{ path, url, sha1, size }] }` |
 | `GET /v1/launcher/config` | Версия, Java, память по умолчанию | `{ version, javaMajor, memoryMb }` |
+| `GET /v1/admin/client-files` | Манифест клиента для админа (Bearer админа) | `ClientManifest` |
+| `POST /v1/admin/client-files` | Добавить/заменить файл (`{ path, url? }` или `{ path, contentBase64? }`, до 32 МБ) | `ClientManifest` |
+| `DELETE /v1/admin/client-files?path=…` | Удалить файл из манифеста | `ClientManifest` |
+| `GET /v1/admin/server-stats` | Агрегированная статистика Newspaper | `ServerStats` |
+| `GET /v1/admin/whitelist` | Whitelist сервера | `Whitelist` |
+| `POST /v1/admin/whitelist` | Добавить игрока (`{ name }`) | `Whitelist` |
+| `DELETE /v1/admin/whitelist?name=…` | Убрать игрока | `Whitelist` |
 
-Тело запросов с телом — JSON. Ошибки — не-2xx с JSON `{ "message": "…" }`. `profile.role` принимает `player` или `admin` (любое другое значение трактуется как `player`); `skinUrl` — `data:image/png;base64,…` (PNG-скин) или `https://`-ссылка, пустая строка в `PATCH /v1/profile` удаляет скин; `skinModel` — `classic` или `slim`. Типы контракта описаны в `packages/shared/src/index.ts` (`AuraBridge`, `CHANNELS`) и `crates/shared/src/lib.rs` (`BackendApi`, `Session`, `Profile`, `ServerInfo`, `NewsItem`, `ClientManifest`, `LauncherConfig`).
+Тело запросов с телом — JSON. Ошибки — не-2xx с JSON `{ "message": "…" }`. `profile.role` принимает `player` или `admin` (любое другое значение трактуется как `player`); `skinUrl` — `data:image/png;base64,…` (PNG-скин) или `https://`-ссылка, пустая строка в `PATCH /v1/profile` удаляет скин; `skinModel` — `classic` или `slim`. Админ-методы (`/v1/admin/*`) требуют Bearer access-токен пользователя с ролью `admin` (иначе `401`/`403`). Допустимые пути клиентских файлов: `mods/<имя>.jar` и `resourcepacks/<имя>.zip` (буквы, цифры, `_`, `-`, `.`, `+`, скобки и пробелы; без `..` и вложенных каталогов). `ServerStats` (`source: "newspaper"`) содержит `tps`, `mspt`, `uptimeSeconds`, `online`, `maxOnline`, `players[{ name, pingMs }]`, `memoryUsedMb`, `memoryMaxMb`, `javaVersion`, `serverVersion`, `simulated`, `connected`, `updatedAt`; `Whitelist` — `{ enabled, entries: [{ name, uuid, addedAt }] }`. В демо-режиме Newspaper не требуется; в HTTP-режиме бэкенд должен отдавать эти данные из плагина Newspaper. Типы контракта описаны в `packages/shared/src/index.ts` (`AuraBridge`, `CHANNELS`) и `crates/shared/src/lib.rs` (`BackendApi`, `Session`, `Profile`, `ServerInfo`, `NewsItem`, `ClientManifest`, `LauncherConfig`, `NewClientFile`, `OnlinePlayer`, `ServerStats`, `WhitelistEntry`, `Whitelist`).
 
 > Бэкенда пока нет: контракт зафиксирован, а демо-режим позволяет проверить весь интерфейс и запуск игры. Для игры через собственный Yggdrasil-провайдер сервер логина должен вернуть `yggdrasilRoot` (например, `https://auth.aura-craft.example/api`).
 
@@ -136,15 +148,17 @@ scripts/
 - Capability `default` выдана только окну `main` и содержит лишь `core:default`, `core:event:default`, `core:window:default` и разрешения на перетаскивание/минимизацию/разворачивание/закрытие. Плагины shell/fs/http не подключены.
 - Навигация WebView заблокирована плагином `aura-navigation-guard`: разрешены только `http://tauri.localhost` (production), `tauri://localhost` и `about:blank`, а в dev-сборке — `http://localhost:5173`.
 - Строгая CSP: production — `connect-src 'self' ipc: http://ipc.localhost`, `script-src 'self'`, `img-src 'self' data:`, `font-src 'self' data:`, `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `frame-src 'none'`; dev дополнительно разрешает Vite (`ws://localhost:5173 http://localhost:5173`). CSP продублирована в `tauri.conf.json` и `vite.config.ts`, включён `freezePrototype: true`.
-- Все Tauri-команды принимают `serde_json::Value` и валидируются в Rust (`validate_login_input`, `validate_register_input`, `validate_profile_patch`, `validate_settings_patch`); ошибки возвращаются строками. Роль `admin` назначает только бэкенд, renderer не может её запросить или изменить.
+- Все Tauri-команды принимают `serde_json::Value` и валидируются в Rust (`validate_login_input`, `validate_register_input`, `validate_profile_patch`, `validate_settings_patch`, `is_valid_client_file_path`, `validate_new_client_file`, `validate_whitelist_name`); ошибки возвращаются строками. Роль `admin` назначает только бэкенд, renderer не может её запросить или изменить.
+- Админ-команды (`admin_client_files`, `admin_add_client_file`, `admin_remove_client_file`, `admin_server_stats`, `admin_whitelist`, `admin_whitelist_add`, `admin_whitelist_remove`) сначала проверяют сессию (при необходимости обновляют её) и роль `admin` в Rust, затем вызывают бэкенд; бэкенд повторно проверяет Bearer-токен и роль. Входные данные админки валидируются в Rust и TS (zod): только пути `mods/*.jar` / `resourcepacks/*.zip`, http(s)-ссылки, Base64 до 32 МБ (`MAX_CLIENT_FILE_UPLOAD_BYTES`), ник 3–16 символов.
 - Токены и сессия живут только в Rust-ядре (`AppState`) и в зашифрованном `session.bin`; в renderer передаётся только `Profile`. Демо-пароли хранятся как `scrypt`-хеши.
-- Пути файлов из `client/manifest` проверяются на выход за пределы каталога инстанса (`resolve_inside`). Настройки, сессия и статистика пишутся атомарно.
+- Пути файлов из `client/manifest` проверяются на выход за пределы каталога инстанса (`resolve_inside`). При удалении устаревших клиентских файлов удаляются только валидные пути `mods/`/`resourcepacks/` из `applied-manifest.json`, которых больше нет в текущем манифесте. Настройки, сессия и статистика пишутся атомарно.
 - Приложение одноэкземплярное (`tauri-plugin-single-instance`): повторный запуск фокусирует уже открытое окно. При остановке игры и закрытии лаунчера JVM завершается вместе с дочерними процессами.
 
 ## Ограничения
 
 - Платформа — только Windows x64 (NSIS-установщик); пути, DPAPI и нативы рассчитаны на Windows.
-- Только клиент 26.3 с Fabric Loader: без Forge/NeoForge и выбора нескольких версий; сторонние моды подключаются через `client/manifest` бэкенда (файлы кладутся в каталог инстанса, например `mods/`).
+- Только клиент 26.3 с Fabric Loader: без Forge/NeoForge и выбора нескольких версий; моды и текстурпаки подключаются через `client/manifest` бэкенда (админ-панель добавляет только `mods/<имя>.jar` и `resourcepacks/<имя>.zip`).
+- Статистика Newspaper в HTTP-режиме требует реализации `GET /v1/admin/server-stats` на бэкенде (в демо-режиме метрики эмулируются).
 - Один сервер (AuraCraft), задаваемый бэкендом.
 - Демо-режим хранит аккаунты локально и подходит только для проверки интерфейса; для реальной авторизации нужен бэкенд по контракту выше. Встроенные админ-пароли из демо-режима не должны использоваться на продакшене.
 - Установщик не подписан сертификатом — при первом запуске Windows SmartScreen может показать предупреждение.

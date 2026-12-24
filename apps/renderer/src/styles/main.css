@@ -125,6 +125,7 @@ a {
 
 /* Text fields */
 .aura-input.v-text-field--outlined fieldset {
+  inset: 0;
   border-color: rgba(255, 226, 220, 0.16);
   border-radius: 16px;
   transition: border-color 0.2s ease;
@@ -149,7 +150,8 @@ a {
 .aura-input .v-messages__message {
   color: var(--danger);
 }
-.aura-input.v-text-field--outlined .v-input__slot {
+.aura-input.v-text-field--outlined > .v-input__control > .v-input__slot,
+.aura-input.v-text-field--outlined.v-input--dense > .v-input__control > .v-input__slot {
   background: rgba(28, 10, 17, 0.35) !important;
   min-height: 50px;
 }

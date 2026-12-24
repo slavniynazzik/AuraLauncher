@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { loginSchema, profilePatchSchema, registerSchema, settingsPatchSchema } from '../src/index';
+import {
+  MAX_CLIENT_FILE_BASE64_LENGTH,
+  clientFilePathPayloadSchema,
+  isValidClientFilePath,
+  loginSchema,
+  newClientFileSchema,
+  profilePatchSchema,
+  registerSchema,
+  settingsPatchSchema,
+  whitelistPayloadSchema,
+} from '../src/index';
 
 describe('loginSchema', () => {
   it('accepts valid credentials and trims the login', () => {
@@ -73,5 +83,80 @@ describe('settingsPatchSchema', () => {
     expect(settingsPatchSchema.safeParse({ apiBaseUrl: 'ftp://example.com' }).success).toBe(false);
     expect(settingsPatchSchema.safeParse({ apiBaseUrl: 'not a url' }).success).toBe(false);
     expect(settingsPatchSchema.safeParse({ unknownKey: true }).success).toBe(false);
+  });
+});
+
+describe('client file validation', () => {
+  it('accepts mods/*.jar and resourcepacks/*.zip one level deep', () => {
+    expect(isValidClientFilePath('mods/sodium-0.6.1.jar')).toBe(true);
+    expect(isValidClientFilePath('mods/My Mod (1.21)+.JAR')).toBe(true);
+    expect(isValidClientFilePath('resourcepacks/AuraPack.zip')).toBe(true);
+    expect(isValidClientFilePath('mods/example.jar ')).toBe(false); // raw validator does not trim
+    expect(clientFilePathPayloadSchema.parse({ path: ' mods/example.jar ' }).path).toBe(
+      'mods/example.jar',
+    );
+  });
+
+  it('rejects traversal, wrong folders, extensions and nested paths', () => {
+    for (const bad of [
+      '../evil.jar',
+      'mods/../../evil.jar',
+      'mods\\evil.jar',
+      '/mods/evil.jar',
+      'mods/sub/evil.jar',
+      'mods/evil.zip',
+      'resourcepacks/evil.jar',
+      'mods/.hidden.jar',
+      'mods/evil..jar',
+      'mods/.jar',
+      'config/evil.jar',
+      'mods/',
+      'mods/bad name$.jar',
+    ]) {
+      expect(isValidClientFilePath(bad), bad).toBe(false);
+    }
+  });
+
+  it('newClientFileSchema requires exactly one source and a valid URL', () => {
+    expect(newClientFileSchema.parse({ path: 'mods/a.jar', url: 'https://cdn.example/a.jar' })).toEqual({
+      path: 'mods/a.jar',
+      url: 'https://cdn.example/a.jar',
+    });
+    expect(newClientFileSchema.parse({ path: 'mods/a.jar', contentBase64: 'AAAA' })).toEqual({
+      path: 'mods/a.jar',
+      contentBase64: 'AAAA',
+    });
+    expect(newClientFileSchema.safeParse({ path: 'mods/a.jar' }).success).toBe(false);
+    expect(
+      newClientFileSchema.safeParse({
+        path: 'mods/a.jar',
+        url: 'https://cdn.example/a.jar',
+        contentBase64: 'AAAA',
+      }).success,
+    ).toBe(false);
+    expect(newClientFileSchema.safeParse({ path: 'mods/a.jar', url: 'ftp://cdn.example/a.jar' }).success).toBe(
+      false,
+    );
+    expect(
+      newClientFileSchema.safeParse({
+        path: 'mods/a.jar',
+        contentBase64: `A${'A'.repeat(MAX_CLIENT_FILE_BASE64_LENGTH)}`,
+      }).success,
+    ).toBe(false);
+    expect(newClientFileSchema.safeParse({ path: '../a.jar', url: 'https://x.test/a.jar' }).success).toBe(
+      false,
+    );
+    expect(
+      newClientFileSchema.safeParse({ path: 'mods/a.jar', url: 'https://x.test/a.jar', extra: 1 }).success,
+    ).toBe(false);
+  });
+
+  it('whitelistPayloadSchema trims and validates nicknames', () => {
+    expect(whitelistPayloadSchema.parse({ name: '  Steve_99 ' })).toEqual({ name: 'Steve_99' });
+    expect(whitelistPayloadSchema.safeParse({ name: 'ab' }).success).toBe(false);
+    expect(whitelistPayloadSchema.safeParse({ name: 'a'.repeat(17) }).success).toBe(false);
+    expect(whitelistPayloadSchema.safeParse({ name: 'bad name' }).success).toBe(false);
+    expect(whitelistPayloadSchema.safeParse({ name: 'кириллица' }).success).toBe(false);
+    expect(whitelistPayloadSchema.safeParse({ name: 'Steve', uuid: 'x' }).success).toBe(false);
   });
 });

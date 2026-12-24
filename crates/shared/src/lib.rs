@@ -137,6 +137,64 @@ pub struct ClientManifest {
     pub files: Vec<ClientFile>,
 }
 
+/// Validated input of `add_client_file`: either a direct URL or uploaded bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewClientFile {
+    /// `mods/<name>.jar` or `resourcepacks/<name>.zip`.
+    pub path: String,
+    pub url: Option<String>,
+    pub content: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlinePlayer {
+    pub name: String,
+    pub ping_ms: u32,
+}
+
+/// Aggregated server telemetry (in production: received by the backend from the
+/// Newspaper plugin via `server_info` / `online_players`; simulated in demo mode).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStats {
+    /// Source label, e.g. `newspaper`.
+    pub source: String,
+    /// True when values are simulated by the built-in demo backend.
+    #[serde(default)]
+    pub simulated: bool,
+    /// Whether the backend can reach Newspaper right now.
+    pub connected: bool,
+    pub tps: f64,
+    pub mspt: f64,
+    pub uptime_seconds: u64,
+    pub online: u32,
+    pub max_online: u32,
+    pub players: Vec<OnlinePlayer>,
+    pub memory_used_mb: u64,
+    pub memory_max_mb: u64,
+    pub java_version: String,
+    pub server_version: String,
+    /// Unix epoch (ms) of the sample.
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhitelistEntry {
+    pub name: String,
+    pub uuid: String,
+    /// Unix epoch (ms).
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Whitelist {
+    pub enabled: bool,
+    pub entries: Vec<WhitelistEntry>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherConfig {
@@ -199,6 +257,31 @@ pub trait BackendApi: Send + Sync {
     async fn get_news(&self) -> Result<Vec<NewsItem>, BackendError>;
     async fn get_client_manifest(&self, access_token: &str) -> Result<ClientManifest, BackendError>;
     async fn get_launcher_config(&self) -> Result<LauncherConfig, BackendError>;
+
+    /* Admin (all calls require an `admin` session; enforced by the backend too). */
+    async fn get_client_files(&self, access_token: &str) -> Result<ClientManifest, BackendError>;
+    async fn add_client_file(
+        &self,
+        access_token: &str,
+        input: &NewClientFile,
+    ) -> Result<ClientManifest, BackendError>;
+    async fn remove_client_file(
+        &self,
+        access_token: &str,
+        path: &str,
+    ) -> Result<ClientManifest, BackendError>;
+    async fn get_server_stats(&self, access_token: &str) -> Result<ServerStats, BackendError>;
+    async fn get_whitelist(&self, access_token: &str) -> Result<Whitelist, BackendError>;
+    async fn add_whitelist_entry(
+        &self,
+        access_token: &str,
+        name: &str,
+    ) -> Result<Whitelist, BackendError>;
+    async fn remove_whitelist_entry(
+        &self,
+        access_token: &str,
+        name: &str,
+    ) -> Result<Whitelist, BackendError>;
 }
 
 /// Error returned by a backend. `status == 0` means the request never reached the server.
@@ -579,6 +662,132 @@ pub fn is_admin(profile: Option<&Profile>) -> bool {
     matches!(profile.map(|p| p.role), Some(UserRole::Admin))
 }
 
+/* ------------------------------------------------------------------ */
+/* Admin input validation                                               */
+/* ------------------------------------------------------------------ */
+
+pub const MAX_CLIENT_FILE_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CLIENT_FILE_BASE64_LEN: usize = MAX_CLIENT_FILE_UPLOAD_BYTES.div_ceil(3) * 4;
+
+/// Client files may only live in `mods/` (`.jar`) or `resourcepacks/` (`.zip`),
+/// one level deep, with a conservative filename alphabet.
+pub fn is_valid_client_file_path(path: &str) -> bool {
+    let count = path.chars().count();
+    if !(6..=200).contains(&count) || path.contains('\\') || path.chars().any(char::is_control) {
+        return false;
+    }
+    let Some((dir, file)) = path.split_once('/') else {
+        return false;
+    };
+    if file.is_empty() || file.contains('/') {
+        return false;
+    }
+    let ext = match dir {
+        "mods" => ".jar",
+        "resourcepacks" => ".zip",
+        _ => return false,
+    };
+    let lower = file.to_ascii_lowercase();
+    if !lower.ends_with(ext) {
+        return false;
+    }
+    let stem = &file[..file.len() - ext.len()];
+    if stem.is_empty()
+        || stem.starts_with('.')
+        || stem.ends_with('.')
+        || stem.ends_with(' ')
+    {
+        return false;
+    }
+    stem.chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '+' | '(' | ')' | ' '))
+}
+
+pub fn validate_client_file_path(path: &str) -> Result<String, String> {
+    let trimmed = path.trim();
+    if is_valid_client_file_path(trimmed) {
+        Ok(trimmed.to_string())
+    } else {
+        Err("Путь файла: mods/<имя>.jar или resourcepacks/<имя>.zip".to_string())
+    }
+}
+
+pub fn validate_new_client_file(value: &Value) -> Result<NewClientFile, String> {
+    let bad = || "Некорректные данные файла".to_string();
+    let map = object_entries(value, &["path", "url", "contentBase64"], "Некорректные данные файла")?;
+    let path = map
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(bad)?;
+    let path = validate_client_file_path(path)?;
+
+    let url = match map.get("url") {
+        Some(raw) => {
+            let url = raw.as_str().ok_or_else(bad)?.trim();
+            if url.is_empty() || url.chars().count() > 2048 {
+                return Err("Некорректная ссылка на файл".to_string());
+            }
+            if !is_valid_http_url(url) {
+                return Err("Ссылка должна начинаться с http:// или https://".to_string());
+            }
+            Some(url.to_string())
+        }
+        None => None,
+    };
+
+    let content = match map.get("contentBase64") {
+        Some(raw) => {
+            let encoded = raw.as_str().ok_or_else(bad)?.trim();
+            if encoded.is_empty() {
+                return Err(bad());
+            }
+            if encoded.len() > MAX_CLIENT_FILE_BASE64_LEN {
+                return Err("Файл больше 32 МБ — загрузите его по ссылке".to_string());
+            }
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| bad())?;
+            if bytes.is_empty() {
+                return Err(bad());
+            }
+            if bytes.len() > MAX_CLIENT_FILE_UPLOAD_BYTES {
+                return Err("Файл больше 32 МБ — загрузите его по ссылке".to_string());
+            }
+            Some(bytes)
+        }
+        None => None,
+    };
+
+    if url.is_some() == content.is_some() {
+        return Err("Укажите ссылку на файл или его содержимое".to_string());
+    }
+
+    Ok(NewClientFile { path, url, content })
+}
+
+pub fn validate_client_file_path_input(value: &Value) -> Result<String, String> {
+    let map = object_entries(value, &["path"], "Некорректные данные файла")?;
+    let path = map
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Некорректные данные файла".to_string())?;
+    validate_client_file_path(path)
+}
+
+pub fn validate_whitelist_name(value: &Value) -> Result<String, String> {
+    let map = object_entries(value, &["name"], "Некорректные данные whitelist")?;
+    let name = map
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Некорректные данные whitelist".to_string())?
+        .trim();
+    if !is_valid_register_login(name) {
+        return Err("Ник: 3–16 символов, латинские буквы, цифры и «_»".to_string());
+    }
+    Ok(name.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,5 +869,88 @@ mod tests {
         });
         assert_eq!(cleared.memory_mb, MAX_MEMORY_MB);
         assert_eq!(cleared.api_base_url, "");
+    }
+
+    #[test]
+    fn client_file_paths_are_restricted_to_mods_and_resourcepacks() {
+        for good in ["mods/sodium.jar", "mods/my-mod_1.2+fix.jar", "resourcepacks/Aura Pack.zip", "resourcepacks/pack.v2.ZIP"] {
+            assert!(is_valid_client_file_path(good), "{good}");
+        }
+        for bad in [
+            "",
+            "mods/../evil.jar",
+            "mods/sub/mod.jar",
+            "mods/mod.zip",
+            "resourcepacks/pack.jar",
+            "resourcepacks/sub/pack.zip",
+            "shaderpacks/pack.zip",
+            "mods/.hidden.jar",
+            "mods/mod name .jar",
+            "/mods/mod.jar",
+            "mods\\mod.jar",
+            "mods/mod.jar.exe",
+            "mods/mod",
+        ] {
+            assert!(!is_valid_client_file_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn new_client_file_accepts_url_or_base64_and_rejects_mixed_input() {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"hello mod");
+        let parsed = validate_new_client_file(&json!({
+            "path": "mods/hello.jar",
+            "contentBase64": encoded,
+        }))
+        .unwrap();
+        assert_eq!(parsed.path, "mods/hello.jar");
+        assert_eq!(parsed.content.as_deref(), Some(&b"hello mod"[..]));
+        assert_eq!(parsed.url, None);
+
+        let parsed = validate_new_client_file(&json!({
+            "path": "resourcepacks/pack.zip",
+            "url": "https://cdn.example/pack.zip",
+        }))
+        .unwrap();
+        assert_eq!(parsed.url.as_deref(), Some("https://cdn.example/pack.zip"));
+        assert_eq!(parsed.content, None);
+
+        assert!(validate_new_client_file(&json!({"path": "mods/a.jar"})).is_err());
+        assert!(validate_new_client_file(&json!({
+            "path": "mods/a.jar", "url": "https://x/a.jar", "contentBase64": encoded
+        }))
+        .is_err());
+        assert!(validate_new_client_file(&json!({
+            "path": "mods/a.jar", "url": "file:///C:/Windows/win.ini"
+        }))
+        .is_err());
+        assert!(validate_new_client_file(&json!({
+            "path": "mods/a.jar", "contentBase64": "not base64!!"
+        }))
+        .is_err());
+        assert!(validate_new_client_file(&json!({
+            "path": "mods/a.jar", "contentBase64": ""
+        }))
+        .is_err());
+        assert!(validate_new_client_file(&json!({
+            "path": "mods/a.jar", "url": "https://x/a.jar", "extra": true
+        }))
+        .is_err());
+        assert!(validate_new_client_file(&json!({
+            "path": "mods/../a.jar", "url": "https://x/a.jar"
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn whitelist_names_are_validated_and_trimmed() {
+        assert_eq!(validate_whitelist_name(&json!({"name": "  Steve_99 "})).unwrap(), "Steve_99");
+        assert!(validate_whitelist_name(&json!({"name": "ab"})).is_err());
+        assert!(validate_whitelist_name(&json!({"name": "a".repeat(17)})).is_err());
+        assert!(validate_whitelist_name(&json!({"name": "bad name"})).is_err());
+        assert!(validate_whitelist_name(&json!({"name": "Кириллица"})).is_err());
+        assert!(validate_whitelist_name(&json!({"name": "Steve", "role": "admin"})).is_err());
+        assert!(validate_whitelist_name(&Value::Null).is_err());
     }
 }

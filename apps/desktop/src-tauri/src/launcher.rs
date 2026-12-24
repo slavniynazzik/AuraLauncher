@@ -14,8 +14,10 @@ use aura_minecraft_core::{
     ServerAddress,
 };
 use aura_shared::{
-    BackendError, LaunchProgress, LaunchState, LaunchStatus, LogLine, LogStream, APP_NAME, APP_VERSION,
+    is_valid_client_file_path, BackendError, LaunchProgress, LaunchState, LaunchStatus, LogLine,
+    LogStream, APP_NAME, APP_VERSION,
 };
+use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use tokio::io::{AsyncBufReadExt, AsyncRead};
 use tokio_util::sync::CancellationToken;
@@ -64,6 +66,24 @@ fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(target)
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppliedManifest {
+    #[serde(default)]
+    files: Vec<String>,
+}
+
+/// Paths from the previously applied manifest that are no longer delivered and
+/// may be deleted safely (only validated client-file locations are touched).
+fn stale_client_files(previous: &[String], current: &[String]) -> Vec<String> {
+    previous
+        .iter()
+        .filter(|old| is_valid_client_file_path(old))
+        .filter(|old| !current.iter().any(|path| path.eq_ignore_ascii_case(old)))
+        .cloned()
+        .collect()
 }
 
 /// Network errors are already readable in the Rust core; keep the Node-style
@@ -584,6 +604,13 @@ impl LauncherService {
             .map_err(|error| failure_with(&self.is_stopping(token), error.message))?;
         }
         self.check_stopped(token)?;
+        let current_paths: Vec<String> = manifest
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        self.sync_applied_client_files(&paths.applied_manifest_file, &current_paths)
+            .await;
 
         // 7. Legacy native libraries (pre-1.19 versions); modern versions carry natives on the classpath.
         if !libraries.native_jars.is_empty() {
@@ -785,6 +812,45 @@ impl LauncherService {
         self.handle_exit(exit_code, spawned.running_since).await;
     }
 
+    /// Deletes client files that disappeared from the manifest and records the
+    /// applied set, so removing a mod on the backend removes it for every player.
+    async fn sync_applied_client_files(&self, state_file: &Path, current: &[String]) {
+        let previous = crate::store::read_json::<AppliedManifest>(state_file)
+            .await
+            .map(|manifest| manifest.files)
+            .unwrap_or_default();
+        let stale = stale_client_files(&previous, current);
+        let mut removed = Vec::new();
+        for old in stale {
+            let Ok(target) = resolve_inside(&self.state.paths.instance_dir, &old) else {
+                continue;
+            };
+            match tokio::fs::remove_file(&target).await {
+                Ok(()) => removed.push(old),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => self.log(
+                    LogStream::System,
+                    &format!("Не удалось удалить устаревший файл {old}: {error}"),
+                ),
+            }
+        }
+        if !removed.is_empty() {
+            self.log(
+                LogStream::System,
+                &format!("Удалены устаревшие файлы клиента: {}", removed.join(", ")),
+            );
+        }
+        let applied = AppliedManifest {
+            files: current.to_vec(),
+        };
+        if let Err(error) = crate::store::write_json_atomic(state_file, &applied).await {
+            self.log(
+                LogStream::System,
+                &format!("Не удалось сохранить список файлов клиента: {error}"),
+            );
+        }
+    }
+
     async fn handle_exit(&self, code: Option<i32>, running_since: i64) {
         let was_stopping = self.stop_requested.load(Ordering::SeqCst);
         self.stop_requested.store(false, Ordering::SeqCst);
@@ -929,5 +995,22 @@ mod tests {
             let error = resolve_inside(root, bad).unwrap_err();
             assert!(error.contains("Подозрительный путь"), "{bad}: {error}");
         }
+    }
+
+    #[test]
+    fn stale_client_files_only_include_validated_disappeared_paths() {
+        let previous = vec![
+            "mods/removed.jar".to_string(),
+            "mods/kept.jar".to_string(),
+            "resourcepacks/pack.ZIP".to_string(),
+            "../outside.jar".to_string(),
+            "config/not-a-mod.toml".to_string(),
+        ];
+        let current = vec!["mods/KEPT.jar".to_string(), "mods/new.jar".to_string()];
+        assert_eq!(
+            stale_client_files(&previous, &current),
+            vec!["mods/removed.jar".to_string(), "resourcepacks/pack.ZIP".to_string()]
+        );
+        assert!(stale_client_files(&[], &current).is_empty());
     }
 }

@@ -2,15 +2,19 @@ import { reactive } from 'vue';
 import {
   IDLE_LAUNCH_STATE,
   type BackendMode,
+  type ClientManifest,
   type LaunchState,
   type LauncherConfig,
   type LogLine,
+  type NewClientFile,
   type NewsItem,
   type Profile,
   type ProfilePatch,
   type ServerInfo,
+  type ServerStats,
   type Settings,
   type Stats,
+  type Whitelist,
 } from '@aura/shared';
 
 export type PageId = 'home' | 'news' | 'downloads' | 'settings' | 'profile' | 'admin';
@@ -50,6 +54,17 @@ export interface AppState {
   activeNewsId: string | null;
   toast: Toast | null;
   maximized: boolean;
+  adminFiles: ClientManifest | null;
+  adminFilesLoading: boolean;
+  adminFilesBusy: boolean;
+  adminFilesError: string;
+  adminStats: ServerStats | null;
+  adminStatsLoading: boolean;
+  adminStatsError: string;
+  adminWhitelist: Whitelist | null;
+  adminWhitelistLoading: boolean;
+  adminWhitelistBusy: boolean;
+  adminWhitelistError: string;
 }
 
 export const state = reactive<AppState>({
@@ -81,6 +96,17 @@ export const state = reactive<AppState>({
   activeNewsId: null,
   toast: null,
   maximized: false,
+  adminFiles: null,
+  adminFilesLoading: false,
+  adminFilesBusy: false,
+  adminFilesError: '',
+  adminStats: null,
+  adminStatsLoading: false,
+  adminStatsError: '',
+  adminWhitelist: null,
+  adminWhitelistLoading: false,
+  adminWhitelistBusy: false,
+  adminWhitelistError: '',
 });
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -226,6 +252,20 @@ export async function saveProfile(patch: ProfilePatch): Promise<boolean> {
   }
 }
 
+function resetAdminState(): void {
+  state.adminFiles = null;
+  state.adminFilesLoading = false;
+  state.adminFilesBusy = false;
+  state.adminFilesError = '';
+  state.adminStats = null;
+  state.adminStatsLoading = false;
+  state.adminStatsError = '';
+  state.adminWhitelist = null;
+  state.adminWhitelistLoading = false;
+  state.adminWhitelistBusy = false;
+  state.adminWhitelistError = '';
+}
+
 export async function logout(): Promise<void> {
   if (state.loggingOut) return;
   state.loggingOut = true;
@@ -235,6 +275,7 @@ export async function logout(): Promise<void> {
     state.loginError = '';
     state.registerError = '';
     state.profileError = '';
+    resetAdminState();
     if (state.page === 'profile' || state.page === 'admin') state.page = 'home';
     showToast('Вы вышли из аккаунта');
   } catch (error) {
@@ -294,4 +335,115 @@ export async function saveSettings(patch: Partial<Settings>): Promise<boolean> {
 
 export function isBusy(launch: LaunchState = state.launch): boolean {
   return launch.status !== 'idle' && launch.status !== 'error';
+}
+
+/* ------------------------------------------------------------------ */
+/* Admin panel                                                         */
+/* ------------------------------------------------------------------ */
+
+function adminGuard(): boolean {
+  return Boolean(state.profile) && isAdmin();
+}
+
+export async function loadAdminClientFiles(): Promise<void> {
+  if (!adminGuard() || state.adminFilesLoading) return;
+  state.adminFilesLoading = true;
+  state.adminFilesError = '';
+  try {
+    state.adminFiles = await window.aura.getClientFiles();
+  } catch (error) {
+    state.adminFilesError = cleanError(error);
+  } finally {
+    state.adminFilesLoading = false;
+  }
+}
+
+export async function addAdminClientFile(input: NewClientFile): Promise<boolean> {
+  if (!adminGuard() || state.adminFilesBusy) return false;
+  state.adminFilesBusy = true;
+  state.adminFilesError = '';
+  try {
+    state.adminFiles = await window.aura.addClientFile(input);
+    showToast('Файл добавлен в манифест клиента');
+    return true;
+  } catch (error) {
+    state.adminFilesError = cleanError(error);
+    return false;
+  } finally {
+    state.adminFilesBusy = false;
+  }
+}
+
+export async function removeAdminClientFile(path: string): Promise<boolean> {
+  if (!adminGuard() || state.adminFilesBusy) return false;
+  state.adminFilesBusy = true;
+  state.adminFilesError = '';
+  try {
+    state.adminFiles = await window.aura.removeClientFile(path);
+    showToast(`Файл ${path} удалён из манифеста`);
+    return true;
+  } catch (error) {
+    state.adminFilesError = cleanError(error);
+    return false;
+  } finally {
+    state.adminFilesBusy = false;
+  }
+}
+
+export async function loadAdminStats(): Promise<void> {
+  if (!adminGuard() || state.adminStatsLoading) return;
+  state.adminStatsLoading = true;
+  state.adminStatsError = '';
+  try {
+    state.adminStats = await window.aura.getServerStats();
+  } catch (error) {
+    state.adminStatsError = cleanError(error);
+  } finally {
+    state.adminStatsLoading = false;
+  }
+}
+
+export async function loadAdminWhitelist(): Promise<void> {
+  if (!adminGuard() || state.adminWhitelistLoading) return;
+  state.adminWhitelistLoading = true;
+  state.adminWhitelistError = '';
+  try {
+    state.adminWhitelist = await window.aura.getWhitelist();
+  } catch (error) {
+    state.adminWhitelistError = cleanError(error);
+  } finally {
+    state.adminWhitelistLoading = false;
+  }
+}
+
+export async function addAdminWhitelistEntry(name: string): Promise<boolean> {
+  if (!adminGuard() || state.adminWhitelistBusy) return false;
+  state.adminWhitelistBusy = true;
+  state.adminWhitelistError = '';
+  try {
+    state.adminWhitelist = await window.aura.addWhitelistEntry(name);
+    showToast(`Игрок ${name} добавлен в whitelist`);
+    return true;
+  } catch (error) {
+    state.adminWhitelistError = cleanError(error);
+    return false;
+  } finally {
+    state.adminWhitelistBusy = false;
+  }
+}
+
+export async function removeAdminWhitelistEntry(name: string): Promise<boolean> {
+  if (!adminGuard() || state.adminWhitelistBusy) return false;
+  state.adminWhitelistBusy = true;
+  state.adminWhitelistError = '';
+  try {
+    state.adminWhitelist = await window.aura.removeWhitelistEntry(name);
+    showToast(`Игрок ${name} удалён из whitelist`);
+    return true;
+  } catch (error) {
+    state.adminWhitelistError = cleanError(error);
+    return false;
+  } finally {
+    state.adminWhitelistBusy = false;
+  }
 }

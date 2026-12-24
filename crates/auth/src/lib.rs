@@ -2,9 +2,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use aura_shared::{
-    BackendApi, BackendError, BackendMode, ClientManifest, LauncherConfig, NewsItem, Profile,
-    ProfilePatch, RegisterInput, ServerInfo, Session, SkinModel, UserRole,
+    BackendApi, BackendError, BackendMode, ClientManifest, LauncherConfig, NewClientFile,
+    NewsItem, Profile, ProfilePatch, RegisterInput, ServerInfo, ServerStats, Session, SkinModel,
+    UserRole, Whitelist,
 };
+use base64::Engine as _;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
@@ -45,12 +47,23 @@ impl HttpBackendApi {
         body: Option<&Value>,
         token: Option<&str>,
     ) -> Result<Option<Value>, BackendError> {
+        self.request_timeout(method, path, body, token, 15).await
+    }
+
+    async fn request_timeout(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        token: Option<&str>,
+        timeout_secs: u64,
+    ) -> Result<Option<Value>, BackendError> {
         let client = self.client.as_ref().ok_or_else(unavailable)?;
         let url = format!("{}{}", self.base_url, path);
         let mut request = client
             .request(method, &url)
             .header(ACCEPT, "application/json")
-            .timeout(Duration::from_secs(15));
+            .timeout(Duration::from_secs(timeout_secs));
         if let Some(body) = body {
             request = request.header(CONTENT_TYPE, "application/json").json(body);
         }
@@ -271,6 +284,117 @@ impl BackendApi for HttpBackendApi {
 
     async fn get_launcher_config(&self) -> Result<LauncherConfig, BackendError> {
         parse_typed(self.request(Method::GET, "/v1/launcher/config", None, None).await?)
+    }
+
+    async fn get_client_files(&self, access_token: &str) -> Result<ClientManifest, BackendError> {
+        parse_typed(
+            self.request(Method::GET, "/v1/admin/client-files", None, Some(access_token))
+                .await?,
+        )
+    }
+
+    async fn add_client_file(
+        &self,
+        access_token: &str,
+        input: &NewClientFile,
+    ) -> Result<ClientManifest, BackendError> {
+        let mut body = Map::new();
+        body.insert("path".to_string(), Value::String(input.path.clone()));
+        match (&input.url, &input.content) {
+            (Some(url), None) => {
+                body.insert("url".to_string(), Value::String(url.clone()));
+            }
+            (None, Some(bytes)) => {
+                body.insert(
+                    "contentBase64".to_string(),
+                    Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)),
+                );
+            }
+            _ => {
+                return Err(BackendError::new(
+                    "Укажите ссылку на файл или его содержимое",
+                    400,
+                ))
+            }
+        }
+        parse_typed(
+            self.request_timeout(
+                Method::POST,
+                "/v1/admin/client-files",
+                Some(&Value::Object(body)),
+                Some(access_token),
+                120,
+            )
+            .await?,
+        )
+    }
+
+    async fn remove_client_file(
+        &self,
+        access_token: &str,
+        path: &str,
+    ) -> Result<ClientManifest, BackendError> {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", path)
+            .finish();
+        parse_typed(
+            self.request(
+                Method::DELETE,
+                &format!("/v1/admin/client-files?{query}"),
+                None,
+                Some(access_token),
+            )
+            .await?,
+        )
+    }
+
+    async fn get_server_stats(&self, access_token: &str) -> Result<ServerStats, BackendError> {
+        parse_typed(
+            self.request(Method::GET, "/v1/admin/server-stats", None, Some(access_token))
+                .await?,
+        )
+    }
+
+    async fn get_whitelist(&self, access_token: &str) -> Result<Whitelist, BackendError> {
+        parse_typed(
+            self.request(Method::GET, "/v1/admin/whitelist", None, Some(access_token))
+                .await?,
+        )
+    }
+
+    async fn add_whitelist_entry(
+        &self,
+        access_token: &str,
+        name: &str,
+    ) -> Result<Whitelist, BackendError> {
+        parse_typed(
+            self.request(
+                Method::POST,
+                "/v1/admin/whitelist",
+                Some(&json!({ "name": name })),
+                Some(access_token),
+            )
+            .await?,
+        )
+    }
+
+    async fn remove_whitelist_entry(
+        &self,
+        access_token: &str,
+        name: &str,
+    ) -> Result<Whitelist, BackendError> {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("name", name)
+            .finish();
+        parse_typed(
+            self.request(
+                Method::DELETE,
+                &format!("/v1/admin/whitelist?{query}"),
+                None,
+                Some(access_token),
+            )
+            .await?,
+        )
     }
 }
 

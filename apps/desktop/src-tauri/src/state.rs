@@ -154,6 +154,28 @@ impl AppState {
         Ok(())
     }
 
+    /// Refreshes the session ahead of expiry (or after a 401-style failure) and
+    /// returns the active one. Used by admin calls so long-idle panels keep working.
+    pub async fn ensure_session_fresh(&self) -> Result<Session, String> {
+        let session = self
+            .session()
+            .ok_or_else(|| "Требуется авторизация".to_string())?;
+        if session.expires_at - now_ms() > 120_000 {
+            return Ok(session);
+        }
+        let backend = self.backend();
+        match backend.refresh(&session.refresh_token).await {
+            Ok(next) => {
+                self.set_session(Some(next.clone())).await?;
+                Ok(next)
+            }
+            Err(_) => {
+                let _ = self.set_session(None).await;
+                Err("Сессия истекла — войдите в аккаунт заново".to_string())
+            }
+        }
+    }
+
     pub async fn update_settings(&self, patch: SettingsPatch) -> Result<Settings, String> {
         let _guard = self.settings_lock.lock().await;
         let current = self.settings();

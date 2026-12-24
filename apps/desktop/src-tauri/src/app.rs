@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use aura_shared::{
-    validate_login_input, validate_profile_patch, validate_register_input, validate_settings_patch,
-    BootstrapData, LauncherConfig, Profile, Settings, APP_VERSION, DEFAULT_JAVA_MAJOR,
+    validate_client_file_path_input, validate_login_input, validate_new_client_file,
+    validate_profile_patch, validate_register_input, validate_settings_patch,
+    validate_whitelist_name, BackendApi, BootstrapData, ClientManifest, LauncherConfig, Profile,
+    ServerStats, Session, Settings, Whitelist, APP_VERSION, DEFAULT_JAVA_MAJOR,
     DEFAULT_SERVER_VERSION,
 };
 use serde_json::Value;
@@ -159,6 +161,103 @@ pub async fn settings_update(state: State<'_, SharedState>, payload: Value) -> R
         });
     }
     Ok(next)
+}
+
+/* ------------------------------------------------------------------ */
+/* Admin panel                                                         */
+/* ------------------------------------------------------------------ */
+
+async fn admin_context(state: &AppState) -> Result<(Session, Arc<dyn BackendApi>), String> {
+    let current = state
+        .session()
+        .ok_or_else(|| "Требуется авторизация".to_string())?;
+    if !aura_shared::is_admin(Some(&current.profile)) {
+        return Err("Доступ запрещён: требуется роль администратора".to_string());
+    }
+    let session = state.ensure_session_fresh().await?;
+    if !aura_shared::is_admin(Some(&session.profile)) {
+        return Err("Доступ запрещён: требуется роль администратора".to_string());
+    }
+    Ok((session, state.backend()))
+}
+
+#[tauri::command]
+pub async fn admin_client_files(state: State<'_, SharedState>) -> Result<ClientManifest, String> {
+    let (session, backend) = admin_context(&state).await?;
+    backend
+        .get_client_files(&session.access_token)
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn admin_add_client_file(
+    state: State<'_, SharedState>,
+    payload: Value,
+) -> Result<ClientManifest, String> {
+    let input = validate_new_client_file(&payload)?;
+    let (session, backend) = admin_context(&state).await?;
+    backend
+        .add_client_file(&session.access_token, &input)
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn admin_remove_client_file(
+    state: State<'_, SharedState>,
+    payload: Value,
+) -> Result<ClientManifest, String> {
+    let path = validate_client_file_path_input(&payload)?;
+    let (session, backend) = admin_context(&state).await?;
+    backend
+        .remove_client_file(&session.access_token, &path)
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn admin_server_stats(state: State<'_, SharedState>) -> Result<ServerStats, String> {
+    let (session, backend) = admin_context(&state).await?;
+    backend
+        .get_server_stats(&session.access_token)
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn admin_whitelist(state: State<'_, SharedState>) -> Result<Whitelist, String> {
+    let (session, backend) = admin_context(&state).await?;
+    backend
+        .get_whitelist(&session.access_token)
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn admin_whitelist_add(
+    state: State<'_, SharedState>,
+    payload: Value,
+) -> Result<Whitelist, String> {
+    let name = validate_whitelist_name(&payload)?;
+    let (session, backend) = admin_context(&state).await?;
+    backend
+        .add_whitelist_entry(&session.access_token, &name)
+        .await
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+pub async fn admin_whitelist_remove(
+    state: State<'_, SharedState>,
+    payload: Value,
+) -> Result<Whitelist, String> {
+    let name = validate_whitelist_name(&payload)?;
+    let (session, backend) = admin_context(&state).await?;
+    backend
+        .remove_whitelist_entry(&session.access_token, &name)
+        .await
+        .map_err(|error| error.message)
 }
 
 /* ------------------------------------------------------------------ */
