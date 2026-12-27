@@ -124,11 +124,17 @@ a {
 }
 
 /* Text fields */
+/* Vuetify reserves space for the outlined <legend> at the top of <fieldset>; for
+   placeholder-only fields without a floating label it shifts the painted border 5px
+   below the slot background. Hiding the empty legend keeps the border on the slot. */
 .aura-input.v-text-field--outlined fieldset {
   inset: 0;
   border-color: rgba(255, 226, 220, 0.16);
   border-radius: 16px;
   transition: border-color 0.2s ease;
+}
+.aura-input.v-text-field--outlined fieldset > legend {
+  display: none;
 }
 .aura-input.v-text-field--outlined:hover fieldset {
   border-color: rgba(255, 226, 220, 0.3);

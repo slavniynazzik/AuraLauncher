@@ -265,7 +265,8 @@ function primary(): void {
   background: var(--grad-accent);
   color: #fff;
   cursor: pointer;
-  padding-left: 3px;
+  /* The play glyph inside the 24×24 icon grid is already optically centred
+     (its triangle centroid sits at x = 12); extra padding shifts it right. */
   box-shadow: 0 14px 24px -10px rgba(240, 85, 92, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.35);
   transition: transform 0.2s var(--ease), filter 0.2s ease;
 }
@@ -277,7 +278,6 @@ function primary(): void {
   transform: scale(0.95);
 }
 .round-btn.stop {
-  padding-left: 0;
   background: rgba(255, 233, 226, 0.12);
   color: #ffe2da;
   box-shadow: inset 0 0 0 1px var(--stroke-strong);
