@@ -218,7 +218,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "aura-auth"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "async-trait",
  "aura-shared",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "aura-authlib"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "aura-downloader",
  "tokio-util",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "aura-downloader"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "futures-util",
  "hex",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "aura-java"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "aura-downloader",
  "chrono",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "aura-launcher"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "async-trait",
  "aura-auth",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "aura-minecraft-core"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "async-trait",
  "regex",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "aura-mock-backend"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "async-trait",
  "aura-shared",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "aura-shared"
-version = "0.1.0"
+version = "1.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

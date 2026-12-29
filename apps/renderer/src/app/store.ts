@@ -81,7 +81,7 @@ export const state = reactive<AppState>({
   stats: { totalSeconds: 0, sessions: 0, daily: {} },
   launch: { ...IDLE_LAUNCH_STATE },
   logs: [],
-  appVersion: '0.1.0',
+  appVersion: '1.4.0',
   dataDir: '',
   cacheDir: '',
   loginPending: false,
