@@ -266,7 +266,7 @@ async function onLogin(): Promise<void> {
           />
           <button class="play-btn login-btn" type="submit" :disabled="state.loginPending">
             <span class="play-ico">
-              <AuraIcon :name="state.loginPending ? 'refresh' : authMode === 'login' ? 'play' : 'check'" :size="17" :class="{ spin: state.loginPending }" />
+              <AuraIcon :name="state.loginPending ? 'refresh' : authMode === 'login' ? 'play' : 'check'" :size="18" :class="{ spin: state.loginPending }" />
             </span>
             {{ state.loginPending ? (authMode === 'login' ? 'Входим…' : 'Создаём…') : authMode === 'login' ? 'Войти' : 'Создать аккаунт' }}
           </button>
@@ -392,9 +392,10 @@ async function onLogin(): Promise<void> {
 .play-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 10px;
-  height: 48px;
-  padding: 0 22px 0 8px;
+  height: 50px;
+  padding: 0 8px;
   border: 0;
   border-radius: 999px;
   background: #fff6ee;
@@ -583,8 +584,6 @@ async function onLogin(): Promise<void> {
 }
 .login-btn {
   flex: none;
-  height: 50px;
-  padding-right: 20px;
 }
 .hint {
   margin-top: 4px;

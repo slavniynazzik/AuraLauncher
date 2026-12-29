@@ -80,7 +80,7 @@ function closeMenu(returnFocus = false): void {
       </button>
     </nav>
 
-    <div class="spacer" />
+    <div class="rail-spacer" />
 
     <div
       class="rail-status"
@@ -218,7 +218,7 @@ function closeMenu(returnFocus = false): void {
   background: #ffd36b;
   border: 2px solid #33121d;
 }
-.spacer {
+.rail-spacer {
   flex: 1;
 }
 .rail-status {

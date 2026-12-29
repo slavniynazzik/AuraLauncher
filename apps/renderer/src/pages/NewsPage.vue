@@ -25,7 +25,7 @@ const filtered = computed<NewsItem[]>(() => {
         <p>Обновления мира, ивенты и правила — всё самое важное в одном месте.</p>
       </div>
       <button class="ghost-btn" type="button" :disabled="state.serverRefreshing" @click="refreshServer">
-        <AuraIcon name="refresh" :size="16" :class="{ spin: state.serverRefreshing }" />
+        <AuraIcon name="refresh" :size="15" :class="{ spin: state.serverRefreshing }" />
         Обновить
       </button>
     </header>
@@ -65,17 +65,17 @@ const filtered = computed<NewsItem[]>(() => {
   align-items: flex-end;
   justify-content: space-between;
   gap: 20px;
-  padding: 4px 2px 0;
+  padding: 0;
 }
 .page-head h1 {
   margin-top: 6px;
-  font-size: 34px;
+  font-size: 32px;
   line-height: 1.1;
   font-weight: 800;
   letter-spacing: -0.035em;
 }
 .page-head p {
-  margin-top: 8px;
+  margin-top: 7px;
   font-size: 13px;
   font-weight: 500;
   color: var(--muted);

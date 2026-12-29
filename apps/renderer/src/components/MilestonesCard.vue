@@ -75,7 +75,7 @@ const milestones = computed<Milestone[]>(() => {
 
 <template>
   <div class="milestones">
-    <div v-for="m in milestones" :key="m.id" class="row" :class="{ done: m.done }">
+    <div v-for="m in milestones" :key="m.id" class="ms-row" :class="{ done: m.done }">
       <span class="tile" :style="{ background: m.tile, color: m.ink }">
         <AuraIcon :name="m.done && m.id !== 'first' ? 'check' : m.icon" :size="17" :stroke="2.1" />
         <span v-if="m.done" class="done-dot"><AuraIcon name="check" :size="8" :stroke="3" /></span>
@@ -98,7 +98,7 @@ const milestones = computed<Milestone[]>(() => {
   flex-direction: column;
   gap: 9px;
 }
-.row {
+.ms-row {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -110,7 +110,7 @@ const milestones = computed<Milestone[]>(() => {
   box-shadow: 0 16px 30px -26px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   transition: transform 0.24s var(--ease), border-color 0.24s ease, background 0.24s ease;
 }
-.row:hover {
+.ms-row:hover {
   transform: translateX(3px);
   border-color: var(--stroke-strong);
   background: linear-gradient(120deg, rgba(105, 43, 59, 0.68), rgba(61, 23, 35, 0.78));
@@ -125,7 +125,7 @@ const milestones = computed<Milestone[]>(() => {
   border-radius: 14px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 10px 18px -12px rgba(0, 0, 0, 0.6);
 }
-.row:not(.done) .tile {
+.ms-row:not(.done) .tile {
   filter: saturate(0.72) brightness(0.86);
   opacity: 0.85;
 }
@@ -179,7 +179,7 @@ const milestones = computed<Milestone[]>(() => {
   font-size: 11px;
   font-weight: 800;
 }
-.row.done .state {
+.ms-row.done .state {
   background: rgba(111, 214, 176, 0.16);
   color: var(--mint);
 }

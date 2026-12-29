@@ -115,7 +115,7 @@ function onTopbarMouseDown(event: MouseEvent): void {
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  padding: 22px 26px 14px 10px;
+  padding: 22px 32px 14px 10px;
   user-select: none;
 }
 .greet {

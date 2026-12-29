@@ -83,7 +83,6 @@ const maxOnline = computed(() => formatCount(state.server?.maxOnline ?? 0));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 2px;
 }
 .col-side {
   display: flex;
@@ -101,7 +100,6 @@ const maxOnline = computed(() => formatCount(state.server?.maxOnline ?? 0));
   align-items: center;
   justify-content: space-between;
   min-height: 28px;
-  padding: 0 2px;
 }
 .side-title {
   font-size: 18px;

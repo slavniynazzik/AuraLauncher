@@ -260,7 +260,7 @@ onMounted(scrollToBottom);
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 42px;
+  height: 40px;
   padding: 0 18px;
   border: 0;
   border-radius: 999px;

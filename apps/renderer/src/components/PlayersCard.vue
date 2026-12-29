@@ -23,7 +23,7 @@ const onlineLabel = computed(() => {
 <template>
   <section class="players-card">
     <div v-if="players.length" id="players-list" class="list">
-      <div v-for="player in visible" :key="player.name" class="row">
+      <div v-for="player in visible" :key="player.name" class="player-row">
         <Avatar :name="player.name" :hue="player.hue" :size="38" />
         <div class="who">
           <strong>{{ player.name }}</strong>
@@ -65,7 +65,7 @@ const onlineLabel = computed(() => {
   flex-direction: column;
   gap: 2px;
 }
-.row {
+.player-row {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -73,7 +73,7 @@ const onlineLabel = computed(() => {
   border-radius: 16px;
   transition: background 0.2s ease;
 }
-.row:hover {
+.player-row:hover {
   background: rgba(255, 233, 226, 0.06);
 }
 .who {

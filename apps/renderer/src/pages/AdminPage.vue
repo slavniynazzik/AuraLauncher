@@ -674,7 +674,7 @@ function hueFor(name: string): number {
                 aria-label="Ник игрока для whitelist"
                 :disabled="state.adminWhitelistBusy"
               />
-              <button class="primary-btn small" type="submit" :disabled="state.adminWhitelistBusy">
+              <button class="primary-btn" type="submit" :disabled="state.adminWhitelistBusy">
                 <AuraIcon :name="state.adminWhitelistBusy ? 'refresh' : 'check'" :size="15" :class="{ spin: state.adminWhitelistBusy }" />
                 {{ state.adminWhitelistBusy ? 'Сохраняем…' : 'Добавить' }}
               </button>
@@ -742,7 +742,7 @@ function hueFor(name: string): number {
 .card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   padding: 20px;
   border-radius: 24px;
   background: var(--card);
@@ -783,7 +783,7 @@ function hueFor(name: string): number {
 }
 .card-head h2,
 .card-head h3 {
-  font-size: 15px;
+  font-size: 15.5px;
   font-weight: 800;
   letter-spacing: -0.02em;
 }
@@ -866,7 +866,8 @@ function hueFor(name: string): number {
 }
 .banner-meta {
   margin: 0;
-  flex: 0 1 250px;
+  flex: 0 0 auto;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -900,6 +901,7 @@ function hueFor(name: string): number {
   font-size: 9.5px;
   font-weight: 500;
   color: rgba(255, 238, 230, 0.78);
+  white-space: nowrap;
 }
 .panel-section {
   display: flex;
@@ -915,7 +917,7 @@ function hueFor(name: string): number {
   flex-wrap: wrap;
 }
 .panel-head h2 {
-  font-size: 19px;
+  font-size: 20px;
   font-weight: 800;
   letter-spacing: -0.025em;
 }
@@ -950,7 +952,7 @@ function hueFor(name: string): number {
   align-self: flex-start;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 4px;
+  padding: 3px;
   border-radius: 14px;
   background: rgba(28, 10, 17, 0.32);
   border: 1px solid var(--stroke);
@@ -959,7 +961,7 @@ function hueFor(name: string): number {
   height: 32px;
   padding: 0 13px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 11px;
   background: transparent;
   color: var(--muted);
   font-size: 11.5px;
@@ -981,7 +983,7 @@ function hueFor(name: string): number {
 }
 .text-input {
   width: 100%;
-  height: 42px;
+  height: 40px;
   padding: 0 13px;
   border-radius: 13px;
   border: 1px solid rgba(255, 226, 220, 0.16);
@@ -1249,11 +1251,6 @@ function hueFor(name: string): number {
   cursor: pointer;
   box-shadow: 0 14px 24px -12px rgba(240, 85, 92, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.3);
   transition: transform 0.2s var(--ease), filter 0.2s ease;
-}
-.primary-btn.small {
-  height: 42px;
-  padding: 0 16px;
-  font-size: 12px;
 }
 .primary-btn:hover:not(:disabled) {
   transform: translateY(-1px);

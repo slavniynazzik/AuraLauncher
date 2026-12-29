@@ -189,7 +189,7 @@ function onDialogKeydown(event: KeyboardEvent): void {
 }
 .done-btn {
   height: 40px;
-  padding: 0 20px;
+  padding: 0 18px;
   border: 0;
   border-radius: 999px;
   background: var(--grad-accent);

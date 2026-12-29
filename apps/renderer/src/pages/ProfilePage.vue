@@ -207,7 +207,7 @@ async function save(): Promise<void> {
     </div>
 
     <div v-else class="profile-grid">
-      <div class="col">
+      <div class="column">
         <section class="card">
           <div class="card-head">
             <span class="card-ico"><AuraIcon name="user" :size="18" /></span>
@@ -326,7 +326,7 @@ async function save(): Promise<void> {
         </section>
       </div>
 
-      <div class="col col-side">
+      <div class="column">
         <section class="card">
           <div class="card-head">
             <span class="card-ico"><AuraIcon name="shield" :size="18" /></span>
@@ -399,7 +399,7 @@ async function save(): Promise<void> {
   gap: 16px;
   align-items: start;
 }
-.col {
+.column {
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -666,6 +666,7 @@ async function save(): Promise<void> {
 }
 .primary-btn {
   border: 0;
+  padding: 0 18px;
   background: var(--grad-accent);
   color: #fff;
   font-weight: 800;

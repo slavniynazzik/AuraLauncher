@@ -160,10 +160,15 @@ a {
 .aura-input.v-text-field--outlined.v-input--dense > .v-input__control > .v-input__slot {
   background: rgba(28, 10, 17, 0.35) !important;
   min-height: 50px;
+  border-radius: 16px;
 }
 
 .v-slider__track-background {
   background: rgba(255, 226, 220, 0.14) !important;
+}
+.v-slider__track-background,
+.v-slider__track-fill {
+  border-radius: 999px;
 }
 .v-slider__tick {
   background: transparent !important;

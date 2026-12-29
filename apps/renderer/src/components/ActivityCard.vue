@@ -131,7 +131,7 @@ function primary(): void {
         :aria-label="active ? 'Остановить' : 'Играть'"
         @click="primary"
       >
-        <AuraIcon :name="active ? 'stop' : 'play'" :size="17" />
+        <AuraIcon :name="active ? 'stop' : 'play'" :size="18" />
       </button>
     </div>
 

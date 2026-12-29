@@ -71,7 +71,7 @@ async function doLogout(): Promise<void> {
     </header>
 
     <div class="settings-grid">
-      <div class="col">
+      <div class="column">
         <section class="card">
           <div class="card-head">
             <span class="card-ico"><AuraIcon name="cpu" :size="18" /></span>
@@ -178,7 +178,7 @@ async function doLogout(): Promise<void> {
         </section>
       </div>
 
-      <div class="col col-side">
+      <div class="column">
         <section class="card account-card">
           <div class="card-head">
             <span class="card-ico"><AuraIcon name="user" :size="18" /></span>
@@ -193,7 +193,7 @@ async function doLogout(): Promise<void> {
               <Avatar :name="state.profile.name" :hue="hue" :size="52" :skin-url="state.profile.skinUrl" :skin-model="state.profile.skinModel" />
               <div class="profile-text">
                 <strong>{{ state.profile.name }}</strong>
-                <code>{{ state.profile.uuid }}</code>
+                <code :title="state.profile.uuid">{{ state.profile.uuid }}</code>
               </div>
               <span v-if="state.profile.role === 'admin'" class="mode-pill admin">Админ</span>
               <span class="mode-pill" :class="{ demo: state.mode === 'demo' }">{{ state.mode === 'demo' ? 'Демо' : 'API' }}</span>
@@ -275,7 +275,7 @@ async function doLogout(): Promise<void> {
   gap: 16px;
   align-items: start;
 }
-.col {
+.column {
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -416,7 +416,7 @@ async function doLogout(): Promise<void> {
 .profile-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 12px;
   border-radius: 16px;
   background: rgba(28, 10, 17, 0.28);
@@ -435,11 +435,12 @@ async function doLogout(): Promise<void> {
 }
 .profile-text code {
   font-family: 'Cascadia Mono', 'Consolas', monospace;
-  font-size: 10px;
+  font-size: 9.5px;
   line-height: 1.45;
   color: var(--faint);
-  overflow-wrap: anywhere;
-  word-break: break-all;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mode-pill {
   flex: none;
