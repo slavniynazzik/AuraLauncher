@@ -1,6 +1,32 @@
 # AuraLauncher
 
+[![Release](https://img.shields.io/github/v/release/slavniynazzik/AuraLauncher?label=release&color=e45a4f)](https://github.com/slavniynazzik/AuraLauncher/releases)
+[![CI](https://github.com/slavniynazzik/AuraLauncher/actions/workflows/ci.yml/badge.svg)](https://github.com/slavniynazzik/AuraLauncher/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6?logo=windows&logoColor=white)](#установка)
+[![Tauri](https://img.shields.io/badge/Tauri-2.13-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
+[![License](https://img.shields.io/github/license/slavniynazzik/AuraLauncher?color=34d399)](LICENSE)
+
 Лаунчер Minecraft для сервера **AuraCraft** (Windows, Tauri 2 + Rust). Тёмно-бордовый дашборд с новостями, статистикой, онлайном и запуском Minecraft **26.3 с Fabric Loader** в один клик.
+
+Текущая версия — **0.1.0**. История изменений: [CHANGELOG.md](CHANGELOG.md).
+
+## Скриншоты
+
+| Главная | Профиль игрока |
+| --- | --- |
+| ![Главная](docs/screenshots/home.jpg) | ![Профиль игрока](docs/screenshots/profile.jpg) |
+| **Админ-панель** | **Настройки** |
+| ![Админ-панель](docs/screenshots/admin.jpg) | ![Настройки](docs/screenshots/settings.jpg) |
+
+## Установка
+
+1. Скачайте установщик [`AuraLauncher_0.1.0_x64-setup.exe`](https://github.com/slavniynazzik/AuraLauncher/releases/download/v0.1.0/AuraLauncher_0.1.0_x64-setup.exe) со страницы [релизов](https://github.com/slavniynazzik/AuraLauncher/releases/tag/v0.1.0).
+2. Запустите установщик — установка идёт в профиль текущего пользователя (права администратора не нужны) и занимает несколько секунд.
+3. При первом запуске откроется экран входа. В демо-режиме доступны админ-аккаунты **`Admin` / `AuraAdmin2026!`** и **`Owner` / `AuraOwner2026!`**, а также регистрация обычного игрока.
+4. Установленная Java не требуется: Temurin JRE 25 скачается автоматически при первом запуске игры.
+
+> [!NOTE]
+> Установщик не подписан сертификатом, поэтому Windows SmartScreen может показать предупреждение «Неизвестный издатель». Нажмите «Подробнее» → «Выполнить в любом случае». Портативная сборка `AuraLauncher-0.1.0-x64-portable.zip` (запуск без установки) также приложена к релизу.
 
 ## Возможности
 
@@ -162,3 +188,7 @@ scripts/
 - Один сервер (AuraCraft), задаваемый бэкендом.
 - Демо-режим хранит аккаунты локально и подходит только для проверки интерфейса; для реальной авторизации нужен бэкенд по контракту выше. Встроенные админ-пароли из демо-режима не должны использоваться на продакшене.
 - Установщик не подписан сертификатом — при первом запуске Windows SmartScreen может показать предупреждение.
+
+## Лицензия
+
+Проект распространяется по лицензии [MIT](LICENSE). © 2026 AuraCraft.
