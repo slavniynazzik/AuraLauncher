@@ -1,0 +1,6 @@
+/build/
+/tests/
+*.jar
+*.p12
+*.pass
+/accounts/

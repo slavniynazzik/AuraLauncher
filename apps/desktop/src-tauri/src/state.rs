@@ -154,25 +154,32 @@ impl AppState {
         Ok(())
     }
 
-    /// Refreshes the session ahead of expiry (or after a 401-style failure) and
-    /// returns the active one. Used by admin calls so long-idle panels keep working.
     pub async fn ensure_session_fresh(&self) -> Result<Session, String> {
-        let session = self
-            .session()
-            .ok_or_else(|| "Требуется авторизация".to_string())?;
-        if session.expires_at - now_ms() > 120_000 {
-            return Ok(session);
+        self.refresh_session(None).await
+    }
+
+    // Serialize token rotation with login/logout. A concurrent caller may already
+    // have renewed the token that received a 401.
+    pub async fn refresh_session(&self, rejected: Option<&str>) -> Result<Session, String> {
+        let _guard = self.session_lock.lock().await;
+        let current = self.session().ok_or_else(|| "Войдите в аккаунт".to_string())?;
+        if rejected.map_or(current.expires_at - now_ms() > 120_000, |old| old != current.access_token) {
+            return Ok(current);
         }
-        let backend = self.backend();
-        match backend.refresh(&session.refresh_token).await {
+        match self.backend().refresh(&current.refresh_token).await {
             Ok(next) => {
-                self.set_session(Some(next.clone())).await?;
+                save_stored_session(&self.paths.session_file, &next).await?;
+                *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(next.clone());
                 Ok(next)
             }
-            Err(_) => {
-                let _ = self.set_session(None).await;
-                Err("Сессия истекла — войдите в аккаунт заново".to_string())
+            Err(e) if matches!(e.status, 401 | 403) => {
+                clear_stored_session(&self.paths.session_file).await;
+                *self.session.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let message = "Сессия истекла. Войдите снова с ником и паролем.";
+                self.emit("session-expired", message);
+                Err(message.to_string())
             }
+            Err(e) => Err(e.message),
         }
     }
 
@@ -285,6 +292,9 @@ fn load_initial_settings_sync(raw: Option<Value>) -> Settings {
             settings.minimize_on_launch = minimize;
         }
     }
+    if settings.api_base_url.trim().is_empty() {
+        settings.api_base_url = "https://1.msk.game.apexnodes.xyz:24388".into();
+    }
     aura_shared::normalize_settings(settings)
 }
 
@@ -311,7 +321,9 @@ fn load_initial_session_sync(raw: Option<Vec<u8>>) -> Option<Session> {
 /// Loads settings, session and stats at startup (all local, fast file reads).
 pub fn load_initial_state(paths: &AppPaths) -> (Settings, Option<Session>, Stats) {
     let settings = load_initial_settings_sync(read_value_sync(&paths.settings_file));
-    let session = load_initial_session_sync(std::fs::read(&paths.session_file).ok());
+    // Older builds stored demo and online sessions in the same file.
+    let session = load_initial_session_sync(std::fs::read(&paths.session_file).ok())
+        .filter(|s| s.access_token.starts_with("demo.") == settings.api_base_url.is_empty());
     let stats = load_initial_stats_sync(read_value_sync(&paths.stats_file));
     (settings, session, stats)
 }

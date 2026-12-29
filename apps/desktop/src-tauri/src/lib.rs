@@ -2,6 +2,8 @@ pub mod app;
 pub mod backend;
 pub mod channels;
 pub mod launcher;
+mod pal;
+mod servers;
 pub mod paths;
 pub mod session_store;
 pub mod state;
@@ -64,23 +66,6 @@ pub fn run() {
                 });
             }
 
-            // Validate a restored session in the background; the UI re-renders on completion.
-            if let Some(current) = session {
-                let shared = Arc::clone(&state);
-                tauri::async_runtime::spawn(async move {
-                    let backend = shared.backend();
-                    if let Ok(next) = backend.refresh(&current.refresh_token).await {
-                        // Only apply if the user is still signed in with the same session.
-                        if shared
-                            .session()
-                            .is_some_and(|session| session.refresh_token == current.refresh_token)
-                        {
-                            let _ = shared.set_session(Some(next)).await;
-                        }
-                    }
-                });
-            }
-
             app.manage(state);
             app.manage(launcher);
             Ok(())
@@ -114,6 +99,9 @@ pub fn run() {
             app::auth_refresh,
             app::server_refresh,
             app::settings_update,
+            app::admin_invite,
+            app::admin_server_files,
+            app::admin_publish_news,
             app::admin_client_files,
             app::admin_add_client_file,
             app::admin_remove_client_file,

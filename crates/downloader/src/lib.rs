@@ -331,7 +331,13 @@ pub async fn download_file(
         }
     }
 
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder();
+    if task.url.starts_with("https://1.msk.game.apexnodes.xyz:24388/v1/files/") {
+        let cert = reqwest::Certificate::from_der(include_bytes!("../../auth/apex.der"))
+            .map_err(|e| failed(&task.url, e.to_string()))?;
+        builder = builder.add_root_certificate(cert).redirect(reqwest::redirect::Policy::none());
+    }
+    let client = builder
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60))
         .user_agent("AuraLauncher/0.1")

@@ -27,8 +27,7 @@ use crate::state::{now_ms, AppState};
 use crate::stats::MIN_PLAY_SECONDS;
 
 const MAX_LOGS: usize = 600;
-/// The session is refreshed ahead of launch when it expires within two minutes.
-const SESSION_REFRESH_WINDOW_MS: i64 = 120_000;
+
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -101,6 +100,7 @@ enum Failure {
 }
 
 struct Spawned {
+    _relay: Option<crate::pal::Relay>,
     child: tokio::process::Child,
     pid: u32,
     running_since: i64,
@@ -321,10 +321,6 @@ impl LauncherService {
             return Err(Failure::Stopped);
         }
         let paths = &self.state.paths;
-        let session = self
-            .state
-            .session()
-            .ok_or_else(|| Failure::Message("Войдите в аккаунт, чтобы начать игру".to_string()))?;
         let settings = self.state.settings();
         let backend = self.state.backend();
 
@@ -340,25 +336,7 @@ impl LauncherService {
         self.log(LogStream::System, "Подготовка к запуску…");
 
         // 1. Keep the session fresh before touching the network-heavy part.
-        let mut active = session;
-        if active.expires_at - now_ms() < SESSION_REFRESH_WINDOW_MS {
-            self.update(|state| state.message = "Обновление сессии…".to_string());
-            match backend.refresh(&active.refresh_token).await {
-                Ok(next) => {
-                    self.state
-                        .set_session(Some(next.clone()))
-                        .await
-                        .map_err(Failure::Message)?;
-                    active = next;
-                }
-                Err(_) => {
-                    let _ = self.state.set_session(None).await;
-                    return Err(Failure::Message(
-                        "Сессия истекла — войдите в аккаунт заново".to_string(),
-                    ));
-                }
-            }
-        }
+        let mut active = self.state.ensure_session_fresh().await.map_err(Failure::Message)?;
         self.check_stopped(token)?;
 
         // 2. Backend data: launcher config, client manifest, server address.
@@ -370,7 +348,17 @@ impl LauncherService {
         );
         self.check_stopped(token)?;
         let config = config.map_err(|error| backend_failure(error, token, self))?;
-        let manifest = manifest.map_err(|error| backend_failure(error, token, self))?;
+        let manifest = match manifest {
+            Err(error) if error.status == 401 => {
+                let renewed = self.state.refresh_session(Some(&active.access_token)).await.map_err(Failure::Message)?;
+                if renewed.profile.uuid != active.profile.uuid {
+                    return Err(Failure::Message("Аккаунт изменился. Повторите запуск.".into()));
+                }
+                active = renewed;
+                backend.get_client_manifest(&active.access_token).await
+            }
+            other => other,
+        }.map_err(|error| backend_failure(error, token, self))?;
         let server_info = server_info.map_err(|error| backend_failure(error, token, self))?;
         let version_id = if config.version.is_empty() {
             server_info.version.clone()
@@ -543,6 +531,9 @@ impl LauncherService {
 
         // 6. Files delivered by our own backend (mods / client pack updates).
         for file in &manifest.files {
+            if !is_valid_client_file_path(&file.path) {
+                return Err(failure_with(&self.is_stopping(token), "Недопустимый путь файла клиента".to_string()));
+            }
             let dest = resolve_inside(&paths.instance_dir, &file.path)
                 .map_err(|error| failure_with(&self.is_stopping(token), error))?;
             tasks.push(DownloadTask {
@@ -664,7 +655,25 @@ impl LauncherService {
         }
         self.check_stopped(token)?;
 
+        if server_info.host == crate::pal::HOST && server_info.port == crate::pal::PORT {
+            if let Err(error) = crate::servers::ensure(&paths.instance_dir) {
+                self.log(LogStream::System, &format!("Список серверов оставлен без изменений: {error}"));
+            }
+        }
+
         // 9. Build arguments and spawn.
+        let aura = settings.api_base_url.trim_end_matches('/') == crate::pal::API;
+        let mut server = (server_info.port != 0).then(|| ServerAddress {
+            host: server_info.host.clone(),
+            port: server_info.port,
+        });
+        let mut relay = None;
+        if aura && server_info.host == crate::pal::HOST && server_info.port == crate::pal::PORT {
+            if let Ok((address, guard)) = crate::pal::start(active.access_token.clone()).await {
+                server = Some(address);
+                relay = Some(guard);
+            }
+        }
         let built = build_launch_arguments(&LaunchOptions {
             version: version.clone(),
             version_name: version.id.clone(),
@@ -681,15 +690,12 @@ impl LauncherService {
             auth: AuthOptions {
                 player_name: active.profile.name.clone(),
                 uuid: active.profile.uuid.clone(),
-                access_token: active.access_token.clone(),
+                access_token: if aura { uuid::Uuid::new_v4().to_string() } else { active.access_token.clone() },
                 user_type: Some(if yggdrasil_root.is_some() { "mojang" } else { "msa" }.to_string()),
                 client_id: None,
                 xuid: None,
             },
-            server: Some(ServerAddress {
-                host: server_info.host.clone(),
-                port: server_info.port,
-            }),
+            server,
             extra_jvm_args,
             resolution: None,
             platform: None,
@@ -765,6 +771,7 @@ impl LauncherService {
         // Silence "unused mut" on non-Windows targets where creation_flags is absent.
         let _ = &mut child;
         Ok(Spawned {
+            _relay: relay,
             child,
             pid,
             running_since,

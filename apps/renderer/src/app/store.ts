@@ -1,4 +1,5 @@
 import { reactive } from 'vue';
+import { listen } from '@tauri-apps/api/event';
 import {
   IDLE_LAUNCH_STATE,
   type BackendMode,
@@ -159,7 +160,21 @@ export async function initApp(): Promise<void> {
 
   try {
     const data = await aura.bootstrap();
+    await listen<string>('session-expired', ({ payload }) => {
+      state.profile = null;
+      state.page = 'home';
+      resetAdminState();
+      state.loginError = payload;
+      state.registerError = state.profileError = '';
+    });
     state.profile = data.profile;
+    if (data.mode === 'http' && data.profile) {
+      try {
+        state.profile = await aura.refreshSession();
+      } catch (error) {
+        showToast(cleanError(error), 'error');
+      }
+    }
     state.mode = data.mode;
     state.server = data.server;
     state.news = data.news;
@@ -207,6 +222,7 @@ export async function submitLogin(login: string, password: string): Promise<bool
   try {
     const profile = await window.aura.login({ login, password });
     state.profile = profile;
+    if (state.launch.status === 'error') state.launch = { ...IDLE_LAUNCH_STATE };
     showToast(`С возвращением, ${profile.name}!`);
     return true;
   } catch (error) {
@@ -217,13 +233,13 @@ export async function submitLogin(login: string, password: string): Promise<bool
   }
 }
 
-export async function submitRegister(login: string, password: string): Promise<boolean> {
+export async function submitRegister(login: string, password: string, invite?: string): Promise<boolean> {
   if (state.loginPending) return false;
   state.loginError = '';
   state.registerError = '';
   state.loginPending = true;
   try {
-    const profile = await window.aura.register({ login, password });
+    const profile = await window.aura.register({ login, password, invite });
     state.profile = profile;
     showToast(`Аккаунт создан — добро пожаловать, ${profile.name}!`);
     return true;

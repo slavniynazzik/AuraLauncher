@@ -1,0 +1,12 @@
+name: AuraBridge
+main: ru.aura.Bridge
+version: 1.4.0
+softdepend: [PAL]
+api-version: '1.21'
+commands:
+  aurainvite:
+    description: Одноразовый код регистрации для игрока из белого списка
+    permission: aurabridge.console
+permissions:
+  aurabridge.console:
+    default: op

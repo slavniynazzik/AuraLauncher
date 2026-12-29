@@ -125,17 +125,10 @@ pub async fn auth_refresh(state: State<'_, SharedState>) -> Result<Option<Profil
     let Some(session) = state.session() else {
         return Ok(None);
     };
-    let backend = state.backend();
-    match backend.refresh(&session.refresh_token).await {
-        Ok(next) => {
-            let profile = next.profile.clone();
-            state.set_session(Some(next)).await?;
-            Ok(Some(profile))
-        }
-        Err(_) => {
-            state.set_session(None).await?;
-            Ok(None)
-        }
+    match state.refresh_session(Some(&session.access_token)).await {
+        Ok(next) => Ok(Some(next.profile)),
+        Err(_) if state.session().is_none() => Ok(None),
+        Err(message) => Err(message),
     }
 }
 
@@ -179,6 +172,25 @@ async fn admin_context(state: &AppState) -> Result<(Session, Arc<dyn BackendApi>
         return Err("Доступ запрещён: требуется роль администратора".to_string());
     }
     Ok((session, state.backend()))
+}
+
+#[tauri::command]
+pub async fn admin_invite(state: State<'_, SharedState>, payload: Value) -> Result<Value, String> {
+    let name = validate_whitelist_name(&payload)?;
+    let (session, backend) = admin_context(&state).await?;
+    backend.admin_invite(&session.access_token, &name).await.map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub async fn admin_server_files(state: State<'_, SharedState>, path: String) -> Result<Value, String> {
+    let (session, backend) = admin_context(&state).await?;
+    backend.server_files(&session.access_token, &path).await.map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub async fn admin_publish_news(state: State<'_, SharedState>, payload: Value) -> Result<Vec<aura_shared::NewsItem>, String> {
+    let (session, backend) = admin_context(&state).await?;
+    backend.publish_news(&session.access_token, &payload).await.map_err(|e| e.message)
 }
 
 #[tauri::command]

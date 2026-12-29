@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import MarkdownText from './MarkdownText.vue';
 import AuraIcon from './AuraIcon.vue';
 import { formatDateRu } from '../app/format';
 import { closeNews, state } from '../app/store';
@@ -59,7 +60,7 @@ function onDialogKeydown(event: KeyboardEvent): void {
 
       <div class="dialog-body">
         <p class="lead">{{ item.excerpt }}</p>
-        <p class="text">{{ item.body }}</p>
+        <MarkdownText :source="item.body" />
         <div class="dialog-foot">
           <span class="foot-note">AuraCraft · новости сервера</span>
           <button class="done-btn" type="button" @click="closeNews">Понятно</button>

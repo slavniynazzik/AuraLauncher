@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import ActivityCard from '../components/ActivityCard.vue';
 import HeroCard from '../components/HeroCard.vue';
 import MilestonesCard from '../components/MilestonesCard.vue';
 import NewsSection from '../components/NewsSection.vue';
 import PlayersCard from '../components/PlayersCard.vue';
 import StatsCard from '../components/StatsCard.vue';
-import AuraIcon from '../components/AuraIcon.vue';
 import { formatCount } from '../app/format';
-import { setPage, state } from '../app/store';
+import { state } from '../app/store';
 
 const online = computed(() => formatCount(state.server?.online ?? 0));
 const maxOnline = computed(() => formatCount(state.server?.maxOnline ?? 0));
@@ -19,17 +17,6 @@ const maxOnline = computed(() => formatCount(state.server?.maxOnline ?? 0));
     <div class="col-main">
       <HeroCard />
       <NewsSection />
-
-      <section class="activity-section">
-        <div class="head">
-          <h2 class="section-title">Загрузки и запуск</h2>
-          <button class="link-btn" type="button" @click="setPage('downloads')">
-            Лог запуска
-            <AuraIcon name="chevron-right" :size="14" />
-          </button>
-        </div>
-        <ActivityCard />
-      </section>
     </div>
 
     <aside class="col-side">
@@ -73,16 +60,6 @@ const maxOnline = computed(() => formatCount(state.server?.maxOnline ?? 0));
   flex-direction: column;
   gap: 18px;
   min-width: 0;
-}
-.activity-section {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
 }
 .col-side {
   display: flex;

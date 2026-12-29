@@ -1,0 +1,392 @@
+package ru.aura;
+
+import com.google.gson.*;
+import com.sun.net.httpserver.*;
+import java.net.*;
+import java.nio.file.*;
+import java.security.*;
+import java.util.*;
+import java.util.concurrent.*;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import javax.net.ssl.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+final class Api {
+    static final Gson JSON = new Gson();
+    static final SecureRandom RNG = new SecureRandom();
+    final Path dir;
+    final Map<String, Invite> invites = new HashMap<>();
+    final Map<String, Session> sessions = new ConcurrentHashMap<>();
+    record Ticket(String access,String name,String uuid,InetAddress address,long expires) {}
+    final Map<String,Ticket> tickets=new ConcurrentHashMap<>();
+    synchronized String ticket(String token,InetAddress address) throws Exception {
+        long now=System.currentTimeMillis();
+        Session session=sessions.get(token);
+        if(session==null || session.expires-82800000L<=now) throw new SecurityException();
+        Account account=read(session.name);
+        if(!account.uuid.equals(allowed.get(session.name))) throw new SecurityException();
+        tickets.values().removeIf(t->t.expires<=now || t.name.equals(session.name));
+        byte[] bytes=new byte[24];
+        RNG.nextBytes(bytes);
+        String key=HexFormat.of().formatHex(bytes);
+        tickets.put(key,new Ticket(token,session.name,account.uuid,address,now+30000));
+        return key;
+    }
+    boolean consume(String host,String name,String uuid,InetAddress address) {
+        if(!host.matches("[0-9a-f]{48}\\.aura\\.invalid")) return false;
+        var t=tickets.remove(host.substring(0,48));
+        if(t==null || t.expires<=System.currentTimeMillis() || !t.address.equals(address) ||
+           !t.name.equals(name) || !t.uuid.equals(uuid) || !uuid.equals(allowed.get(name))) return false;
+        var s=sessions.get(t.access);
+        return s!=null && s.name.equals(name) && s.expires-82800000L>System.currentTimeMillis();
+    }
+    final Map<String, Integer> attempts = new HashMap<>();
+    long window;
+    volatile Map<String,String> allowed = Map.of();
+    volatile Object server, stats, whitelist;
+    interface WhitelistChange { Object apply(String token,String name,boolean add) throws Exception; }
+    WhitelistChange changeWhitelist;
+    static final class Conflict extends RuntimeException {
+        Conflict(String message){super(message);}
+    }
+    static String checkedName(String name) {
+        if(!name.matches("[a-zA-Z0-9_]{3,16}")) throw new IllegalArgumentException();
+        return name;
+    }
+    synchronized Object adminInvite(String name) {
+        String id=allowed.get(checkedName(name));
+        if(id==null) throw new Conflict("Ник отсутствует в белом списке");
+        if(admins.contains(id)) throw new Conflict("Код оператора выдаётся только в консоли сервера");
+        if(Files.exists(path(name))) throw new Conflict("Аккаунт уже зарегистрирован");
+        return Map.of("message",invite(name));
+    }
+    volatile Set<String> admins = Set.of();
+    final ThreadPoolExecutor pool = new ThreadPoolExecutor(4,4,0,TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(48), new ThreadPoolExecutor.AbortPolicy());
+    HttpsServer http;
+    record Invite(String code, long expires) {}
+    record Session(String name, String refresh, long expires) {}
+    record Account(String name,String uuid,String salt,String hash,String skinUrl,String skinModel) {}
+    Api(Path dir) { this.dir=dir; }
+    static String random() {
+        byte[] bytes=new byte[24];
+        RNG.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+    static byte[] derive(String pass,String salt) throws Exception {
+        var spec=new PBEKeySpec(pass.toCharArray(),salt.getBytes(UTF_8),600000,256);
+        try { return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded(); }
+        finally { spec.clearPassword(); }
+    }
+    void provision() throws Exception {
+        Path pass=dir.resolve("tls.pass"), key=dir.resolve("tls.p12");
+        if(Files.exists(pass) || Files.exists(key)) return;
+        Files.writeString(pass,random(),StandardOpenOption.CREATE_NEW);
+        String tool=Path.of(System.getProperty("java.home"),"bin",
+            System.getProperty("os.name").startsWith("Windows")?"keytool.exe":"keytool").toString();
+        Process p=new ProcessBuilder(tool,"-genkeypair","-alias","aura","-keyalg","RSA",
+            "-keysize","3072","-dname","CN=1.msk.game.apexnodes.xyz","-ext",
+            "SAN=dns:1.msk.game.apexnodes.xyz","-validity","730","-keystore",key.toString(),
+            "-storepass:file",pass.toString()).redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        if(!p.waitFor(30,TimeUnit.SECONDS) || p.exitValue()!=0) {
+            p.destroyForcibly();
+            throw new java.io.IOException("keytool");
+        }
+    }
+    void start(int port) throws Exception {
+        Files.createDirectories(dir.resolve("accounts"));
+        provision();
+        char[] password=Files.readString(dir.resolve("tls.pass")).trim().toCharArray();
+        KeyStore ks=KeyStore.getInstance("PKCS12");
+        try(var in=Files.newInputStream(dir.resolve("tls.p12"))) { ks.load(in,password); }
+        Files.write(dir.resolve("apex.der"),ks.getCertificate("aura").getEncoded());
+        var km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        km.init(ks,password);
+        var context=SSLContext.getInstance("TLS");
+        context.init(km.getKeyManagers(),null,RNG);
+        http=HttpsServer.create(new InetSocketAddress(port),32);
+        http.setHttpsConfigurator(new HttpsConfigurator(context));
+        http.createContext("/v1/",this::handle);
+        http.setExecutor(pool);
+        http.start();
+    }
+    void stop() { if(http!=null) http.stop(0); pool.shutdownNow(); }
+    Path path(String n) { return dir.resolve("accounts").resolve("user-"+n.toLowerCase(Locale.ROOT)+".json"); }
+    synchronized String invite(String name) {
+        if(!name.matches("[a-zA-Z0-9_]{3,16}") || !allowed.containsKey(name) || Files.exists(path(name)))
+            return "Проверьте регистр ника, белый список и наличие аккаунта.";
+        String code=random().substring(0,16);
+        invites.put(name,new Invite(code,System.currentTimeMillis()+900000));
+        return name+" — "+code+" (15 мин)";
+    }
+    Account read(String n) throws Exception { return JSON.fromJson(Files.readString(path(n)),Account.class); }
+    void write(Account a) throws Exception {
+        Path tmp=Files.createTempFile(dir.resolve("accounts"),"save-", ".tmp");
+        try {
+            Files.writeString(tmp,JSON.toJson(a));
+            Files.move(tmp,path(a.name),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        } finally { Files.deleteIfExists(tmp); }
+    }
+    Object profile(Account a) {
+        return Map.of("name",a.name,"uuid",a.uuid,"role",admins.contains(a.uuid)?"admin":"player",
+            "skinModel",a.skinModel,"skinUrl",a.skinUrl);
+    }
+    synchronized Object issue(Account a) {
+        if(!a.uuid.equals(allowed.get(a.name))) throw new SecurityException();
+        String access=random(), refresh=random();
+        sessions.entrySet().removeIf(e->e.getValue().name.equals(a.name));
+        sessions.put(access,new Session(a.name,refresh,System.currentTimeMillis()+86400000L));
+        return Map.of("accessToken",access,"refreshToken",refresh,"expiresIn",3600,"profile",profile(a));
+    }
+    static String field(JsonObject o,String key) {
+        var v=o.get(key);
+        return v!=null && v.isJsonPrimitive() && v.getAsJsonPrimitive().isString()?v.getAsString():"";
+    }
+    synchronized boolean limit(String address) {
+        long now=System.currentTimeMillis();
+        if(now-window>60000){window=now;attempts.clear();}
+        return attempts.size()>4096 || attempts.merge(address,1,Integer::sum)>12;
+    }
+    Object auth(String route,JsonObject body) throws Exception {
+        String n=field(body,"login"), pass=field(body,"password");
+        if(!n.matches("[a-zA-Z0-9_]{3,16}") || pass.length()<6 || pass.length()>128) throw new SecurityException();
+        if(route.equals("POST /v1/auth/register")) {
+            if(pass.length()<10) throw new IllegalArgumentException("Пароль должен содержать минимум 10 символов");
+            String salt=random();
+            synchronized(this) {
+                Invite i=invites.get(n);
+                if(i==null || i.expires<System.currentTimeMillis() || !i.code.equals(field(body,"invite")) ||
+                    !allowed.containsKey(n) || Files.exists(path(n))) throw new SecurityException();
+                invites.remove(n);
+            }
+            String uuid=allowed.get(n);
+            var a=new Account(n,uuid,salt,Base64.getEncoder().encodeToString(derive(pass,salt)),"","classic");
+            synchronized(this) {
+                if(uuid==null || !uuid.equals(allowed.get(n)) || Files.exists(path(n))) throw new SecurityException();
+                write(a);
+                return issue(a);
+            }
+        }
+        Account a=Files.exists(path(n))?read(n):null;
+        byte[] actual=derive(pass,a==null?"unknown":a.salt);
+        if(a==null || !MessageDigest.isEqual(actual,Base64.getDecoder().decode(a.hash))) throw new SecurityException();
+        return issue(a);
+    }
+    synchronized Object api(String route,String token,JsonObject body) throws Exception {
+        long now=System.currentTimeMillis();
+        sessions.values().removeIf(s->s.expires<=now);
+        switch(route) {
+            case "GET /v1/server": return server;
+            case "GET /v1/news": return data("news.json","[]");
+            case "GET /v1/launcher/config": return Map.of("version","26.3","javaMajor",25,"memoryMb",4096);
+            case "POST /v1/auth/refresh":
+                for(Session s:sessions.values()) if(s.refresh.equals(field(body,"refreshToken"))) return issue(read(s.name));
+                throw new SecurityException();
+        }
+        Session s=sessions.get(token);
+        if(s==null || s.expires-82800000L<=now) throw new SecurityException();
+        Account a=read(s.name);
+        if(!a.uuid.equals(allowed.get(a.name))) throw new SecurityException();
+        switch(route) {
+            case "POST /v1/auth/logout": sessions.remove(token); return Map.of();
+            case "GET /v1/client/manifest": return data("manifest.json","{\"version\":\"26.3\",\"files\":[]}");
+            case "PATCH /v1/profile":
+                String skin=body.has("skinUrl")?field(body,"skinUrl"):a.skinUrl;
+                String model=body.has("skinModel")?field(body,"skinModel"):a.skinModel;
+                if(skin.length()>2048 || !(skin.isEmpty() || skin.startsWith("https://")) ||
+                    !Set.of("classic","slim").contains(model)) throw new IllegalArgumentException();
+                var next=new Account(a.name,a.uuid,a.salt,a.hash,skin,model);
+                write(next); return profile(next);
+        }
+        if(!admins.contains(a.uuid)) throw new SecurityException();
+        return switch(route) {
+            case "POST /v1/admin/news" -> publish(body);
+            case "POST /v1/admin/invite" -> adminInvite(field(body,"name"));
+            case "POST /v1/admin/client-files" -> changeFile(body,false);
+            case "DELETE /v1/admin/client-files" -> changeFile(body,true);
+            case "GET /v1/admin/server-stats" -> stats;
+            case "GET /v1/admin/whitelist" -> whitelist;
+            case "GET /v1/admin/client-files" -> data("manifest.json","{\"version\":\"26.3\",\"files\":[]}");
+            default -> throw new UnsupportedOperationException();
+        };
+    }
+    synchronized void requireAdmin(String token) throws Exception {
+        var s=sessions.get(token);
+        if(s==null || s.expires-82800000L<=System.currentTimeMillis()) throw new SecurityException();
+        Account a=read(s.name);
+        if(!a.uuid.equals(allowed.get(s.name)) || !admins.contains(a.uuid)) throw new SecurityException();
+    }
+    void saveJson(String name,JsonElement value) throws Exception {
+        Path tmp=Files.createTempFile(dir,"save-", ".tmp");
+        try {
+            Files.writeString(tmp,JSON.toJson(value));
+            Files.move(tmp,dir.resolve(name),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        } finally { Files.deleteIfExists(tmp); }
+    }
+    Object publish(JsonObject b) throws Exception {
+        String id=field(b,"id"), action=field(b,"action");
+        var saved=((JsonElement)data("news.json","[]")).getAsJsonArray();
+        int index=-1;
+        if(!id.isEmpty()) {
+            for(int i=0;i<saved.size();i++) if(id.equals(field(saved.get(i).getAsJsonObject(),"id"))) {index=i;break;}
+            if(index<0) throw new Conflict("Публикация уже удалена. Обновите новости.");
+        }
+        if(action.equals("delete")) {
+            if(index<0) throw new IllegalArgumentException();
+            saved.remove(index);
+            saveJson("news.json",saved);
+            return saved;
+        }
+        if(!action.isEmpty()) throw new IllegalArgumentException();
+        String title=field(b,"title").strip(), tag=field(b,"tag"), body=field(b,"body").strip();
+        String excerpt=field(b,"excerpt").strip();
+        String icon=switch(tag) {
+            case "Ивенты" -> "sword";
+            case "Сезон" -> "leaf";
+            case "Обновления" -> "spark";
+            case "Правила" -> "crown";
+            case "Объявления" -> "star";
+            default -> throw new IllegalArgumentException();
+        };
+        if(title.isEmpty() || title.length()>120 || body.isEmpty() || body.length()>16000 || excerpt.length()>240)
+            throw new IllegalArgumentException();
+        if(excerpt.isEmpty()) {
+            String plain=body.replaceAll("[#>*_`~]","").replaceAll("\\s+"," ").strip();
+            excerpt=plain.isEmpty()?title:plain.substring(0,plain.offsetByCodePoints(0,Math.min(160,plain.codePointCount(0,plain.length()))));
+        }
+        var items=new JsonArray();
+        var article=JSON.toJsonTree(Map.of("id",index<0?UUID.randomUUID().toString():id,"title",title,"tag",tag,
+            "body",body,"excerpt",excerpt,"date",index<0?java.time.Instant.now().toString():field(saved.get(index).getAsJsonObject(),"date"),
+            "accent",List.of("#ab4960","#532747"),"icon",icon));
+        if(index<0) items.add(article);
+        else saved.set(index,article);
+        items.addAll(saved);
+        saveJson("news.json",items);
+        return items;
+    }
+    static final int MAX_FILE=32*1024*1024;
+    static final String FILE_BASE="https://1.msk.game.apexnodes.xyz:24388/v1/files/";
+    static String digest(String algorithm,byte[] content) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance(algorithm).digest(content));
+    }
+    Object changeFile(JsonObject input,boolean delete) throws Exception {
+        String path=field(input,"path");
+        if(path.length()>200 || !path.matches("(mods/|resourcepacks/)[a-zA-Z0-9_+() .-]+\\.(?i:jar|zip)"))
+            throw new IllegalArgumentException();
+        String name=path.substring(path.indexOf('/')+1).toLowerCase(Locale.ROOT);
+        if(name.startsWith(".") || name.endsWith(".jar")!=path.startsWith("mods/") ||
+           name.matches("(con|prn|aux|nul|com[1-9]|lpt[1-9])\\..*") || name.substring(0,name.length()-4).matches(".*[ .]"))
+            throw new IllegalArgumentException();
+        var manifest=((JsonElement)data("manifest.json","{\"version\":\"26.3\",\"files\":[]}")).getAsJsonObject();
+        var files=manifest.getAsJsonArray("files");
+        for(int i=files.size()-1;i>=0;i--) {
+            String old=field(files.get(i).getAsJsonObject(),"path");
+            if(old.equalsIgnoreCase(path)) {
+                if(!old.equals(path)) throw new IllegalArgumentException();
+                files.remove(i);
+            }
+        }
+        if(!delete) {
+            byte[] content=Base64.getDecoder().decode(field(input,"contentBase64"));
+            if(content.length<4 || content.length>MAX_FILE || content[0]!='P' || content[1]!='K')
+                throw new IllegalArgumentException();
+            Path folder=Files.createDirectories(dir.resolve("files"));
+            String hash=digest("SHA-256",content);
+            Path tmp=Files.createTempFile(folder,"upload-", ".tmp");
+            try {
+                Files.write(tmp,content);
+                try(var archive=new java.util.zip.ZipFile(tmp.toFile())) {
+                    if(archive.size()==0) throw new IllegalArgumentException();
+                } catch(java.util.zip.ZipException e) { throw new IllegalArgumentException(); }
+                Files.move(tmp,folder.resolve(hash),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            } finally { Files.deleteIfExists(tmp); }
+            files.add(JSON.toJsonTree(Map.of("path",path,"size",content.length,"sha1",digest("SHA-1",content),"url",FILE_BASE+hash)));
+        }
+        manifest.addProperty("version",Long.toString(System.currentTimeMillis()));
+        saveJson("manifest.json",manifest);
+        return manifest;
+    }
+    synchronized Path published(String hash) throws Exception {
+        if(!hash.matches("[a-f0-9]{64}")) return null;
+        var manifest=(JsonElement)data("manifest.json","{\"files\":[]}");
+        for(var f:manifest.getAsJsonObject().getAsJsonArray("files"))
+            if((FILE_BASE+hash).equals(field(f.getAsJsonObject(),"url"))) return dir.resolve("files").resolve(hash);
+        return null;
+    }
+    Object data(String file,String fallback) throws Exception {
+        Path p=dir.resolve(file);
+        return JsonParser.parseString(Files.exists(p)?Files.readString(p):fallback);
+    }
+    void handle(HttpExchange x) throws java.io.IOException {
+        try(x) {
+            int status=200;
+            Object result;
+            try {
+                String route=x.getRequestMethod()+" "+x.getRequestURI().getPath();
+                String h=x.getRequestHeaders().getFirst("Authorization");
+                String token=h!=null&&h.startsWith("Bearer ")?h.substring(7):"";
+                if(route.startsWith("GET /v1/files/")) {
+                    Path file=published(route.substring("GET /v1/files/".length()));
+                    if(file==null || !Files.isRegularFile(file)) { x.sendResponseHeaders(404,-1); return; }
+                    x.getResponseHeaders().set("Content-Type","application/octet-stream");
+                    x.sendResponseHeaders(200,Files.size(file));
+                    Files.copy(file,x.getResponseBody());
+                    return;
+                }
+                if(route.contains(" /v1/admin/")) requireAdmin(token);
+                int max=switch(route) {
+                    case "POST /v1/admin/client-files" -> 45*1024*1024;
+                    case "POST /v1/admin/news" -> 128*1024;
+                    default -> 8192;
+                };
+                byte[] raw=x.getRequestBody().readNBytes(max+1);
+                if(raw.length>max) throw new IllegalArgumentException();
+                var body=raw.length==0?new JsonObject():JsonParser.parseString(new String(raw,UTF_8)).getAsJsonObject();
+                if(route.equals("DELETE /v1/admin/client-files")) {
+                    String query=x.getRequestURI().getRawQuery();
+                    if(query==null || !query.startsWith("path=")) throw new IllegalArgumentException();
+                    body.addProperty("path",URLDecoder.decode(query.substring(5),UTF_8));
+                }
+                if(route.equals("POST /v1/auth/login") || route.equals("POST /v1/auth/register")) {
+                    if(limit(x.getRemoteAddress().getAddress().getHostAddress())) {
+                        status=429; result=Map.of("message","Повторите через минуту");
+                    } else result=auth(route,body);
+                } else if(route.equals("POST /v1/game/ticket")) {
+                    result=Map.of("ticket",ticket(token,x.getRemoteAddress().getAddress()));
+                } else if(route.equals("POST /v1/admin/whitelist") || route.equals("DELETE /v1/admin/whitelist")) {
+                    boolean add=route.startsWith("POST");
+                    String name=field(body,"name");
+                    if(!add) {
+                        String q=x.getRequestURI().getRawQuery();
+                        if(q==null || !q.startsWith("name=")) throw new IllegalArgumentException();
+                        name=URLDecoder.decode(q.substring(5),UTF_8);
+                    }
+                    try { result=changeWhitelist.apply(token,checkedName(name),add); }
+                    catch(ExecutionException e) {
+                        if(e.getCause() instanceof Conflict conflict) throw conflict;
+                        if(e.getCause() instanceof SecurityException denied) throw denied;
+                        throw e;
+                    }
+                } else if(route.equals("POST /v1/admin/server-files")) {
+                    Path plugins=dir.toAbsolutePath().normalize().getParent();
+                    if(!plugins.getFileName().toString().equals("plugins")) throw new IllegalArgumentException();
+                    Path root=plugins.getParent();
+                    result=ServerFiles.inspect(root,field(body,"path"));
+                } else result=api(route,token,body);
+            } catch(SecurityException e) {status=401; result=Map.of("message","Проверьте ник, пароль, код и доступ в белом списке");}
+            catch(Conflict e) {status=409;result=Map.of("message",e.getMessage());}
+            catch(UnsupportedOperationException e) {status=501;result=Map.of("message","Операция недоступна");}
+            catch(IllegalArgumentException | JsonParseException e) {status=400;result=Map.of("message",
+                x.getRequestURI().getPath().endsWith("/client-files")?"Проверьте имя и формат архива JAR/ZIP до 32 МБ":
+                x.getRequestURI().getPath().endsWith("/register")?"Проверьте данные. Для регистрации нужен пароль от 10 символов":"Проверьте поля запроса");}
+            catch(Exception e) {status=500;result=Map.of("message","Ошибка чтения или записи данных сервера");}
+            byte[] out=JSON.toJson(result).getBytes(UTF_8);
+            x.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
+            x.getResponseHeaders().set("Cache-Control","no-store");
+            x.sendResponseHeaders(status,out.length);
+            x.getResponseBody().write(out);
+        }
+    }
+}

@@ -4,7 +4,7 @@ import AuraIcon from './AuraIcon.vue';
 import HeroArt from './HeroArt.vue';
 import { isBusy, play, refreshServer, state, stopGame, submitLogin, submitRegister } from '../app/store';
 
-const form = reactive({ login: '', password: '', confirm: '' });
+const form = reactive({ login: '', password: '', confirm: '', invite: '' });
 const authMode = ref<'login' | 'register'>('login');
 const confirmError = ref('');
 const loginTab = ref<HTMLButtonElement | null>(null);
@@ -98,8 +98,9 @@ async function onLogin(): Promise<void> {
       confirmError.value = 'Пароли не совпадают';
       return;
     }
-    const created = await submitRegister(form.login, form.password);
+    const created = await submitRegister(form.login, form.password, form.invite.trim());
     if (created) {
+      form.invite = '';
       form.password = '';
       form.confirm = '';
     }
@@ -159,10 +160,11 @@ async function onLogin(): Promise<void> {
               <span class="play-ico"><AuraIcon :name="icon" :size="18" :class="{ spin: spinning }" /></span>
               {{ label }}
             </button>
-            <span class="addr" :title="`${server.host}:${server.port}`">
+            <span v-if="server.port" class="addr" :title="`${server.host}:${server.port}`">
               <AuraIcon name="server" :size="15" />
               {{ server.host }}:{{ server.port }}
             </span>
+            <span v-else class="addr">Игровой порт не задан</span>
           </div>
 
           <div v-if="launchActive" class="hero-progress">
@@ -264,6 +266,9 @@ async function onLogin(): Promise<void> {
             autocomplete="new-password"
             :disabled="state.loginPending"
           />
+          <v-text-field v-if="authMode === 'register' && state.settings?.apiBaseUrl === 'https://1.msk.game.apexnodes.xyz:24388'"
+            v-model="form.invite" class="aura-input login-field" outlined dense hide-details="auto"
+            placeholder="Код от администратора" aria-label="Код приглашения" autocomplete="one-time-code" :disabled="state.loginPending" />
           <button class="play-btn login-btn" type="submit" :disabled="state.loginPending">
             <span class="play-ico">
               <AuraIcon :name="state.loginPending ? 'refresh' : authMode === 'login' ? 'play' : 'check'" :size="18" :class="{ spin: state.loginPending }" />

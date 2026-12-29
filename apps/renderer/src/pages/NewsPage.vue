@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type { NewsItem } from '@aura/shared';
 import AuraIcon from '../components/AuraIcon.vue';
 import NewsCard from '../components/NewsCard.vue';
@@ -7,10 +7,11 @@ import { openNews, refreshServer, state } from '../app/store';
 
 const query = computed(() => state.searchQuery.trim().toLowerCase());
 
+const category = ref('');
+const categories = computed(() => Array.from(new Set(state.news.map(n => n.tag))));
 const filtered = computed<NewsItem[]>(() => {
   const q = query.value;
-  if (!q) return state.news;
-  return state.news.filter((item) =>
+  return state.news.filter(item => !category.value || item.tag === category.value).filter((item) =>
     [item.title, item.excerpt, item.body, item.tag].some((field) => field.toLowerCase().includes(q)),
   );
 });
@@ -20,7 +21,7 @@ const filtered = computed<NewsItem[]>(() => {
   <div class="news-page">
     <header class="page-head">
       <div>
-        <span class="eyebrow">AuraCraft · {{ state.server?.version ?? state.config.version }} · Fabric</span>
+        <span class="eyebrow">AuraCraft · {{ state.server?.version ?? state.config.version }} · Paper</span>
         <h1>Новости сервера</h1>
         <p>Обновления мира, ивенты и правила — всё самое важное в одном месте.</p>
       </div>
@@ -30,6 +31,9 @@ const filtered = computed<NewsItem[]>(() => {
       </button>
     </header>
 
+    <div v-if="categories.length || category" class="tags">
+      <button v-for="tag in ['', ...categories]" :key="tag" :aria-pressed="category === tag" @click="category = tag">{{ tag || 'Все' }}</button>
+    </div>
     <div v-if="query" class="search-note">
       <AuraIcon name="search" :size="15" />
       <span>По запросу «{{ state.searchQuery.trim() }}» найдено: {{ filtered.length }}</span>
@@ -54,6 +58,9 @@ const filtered = computed<NewsItem[]>(() => {
 </template>
 
 <style scoped>
+.tags {display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.tags button {padding:8px 14px;border:1px solid #ffffff30;color:inherit;border-radius:20px}
+.tags button[aria-pressed=true] {background:#ffe5d4;color:#552439}
 .news-page {
   display: flex;
   flex-direction: column;

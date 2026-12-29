@@ -28,7 +28,12 @@ pub struct HttpBackendApi {
 
 impl HttpBackendApi {
     pub fn new(base_url: &str) -> Self {
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        if base_url.trim_end_matches('/') == "https://1.msk.game.apexnodes.xyz:24388" {
+            let cert = reqwest::Certificate::from_der(include_bytes!("../apex.der")).expect("Aura TLS");
+            builder = builder.add_root_certificate(cert);
+        }
+        let client = builder
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(15))
             .user_agent("AuraLauncher/0.1")
@@ -38,6 +43,12 @@ impl HttpBackendApi {
             base_url: base_url.trim_end_matches('/').to_string(),
             client,
         }
+    }
+
+    pub async fn game_ticket(&self, token: &str) -> Option<String> {
+        let reply = self.request(Method::POST, "/v1/game/ticket", None, Some(token)).await.ok()??;
+        let ticket = reply.get("ticket")?.as_str()?;
+        (ticket.len() == 48 && ticket.bytes().all(|b| b.is_ascii_hexdigit())).then(|| ticket.to_owned())
     }
 
     async fn request(
@@ -71,7 +82,15 @@ impl HttpBackendApi {
             request = request.header(AUTHORIZATION, format!("Bearer {token}"));
         }
 
-        let response = request.send().await.map_err(|_| unavailable())?;
+        let response = request.send().await.map_err(|error| {
+            if error.is_timeout() {
+                BackendError::new("Сервер не ответил вовремя. Проверьте состояние Paper и повторите запрос.", 0)
+            } else if error.is_connect() {
+                BackendError::new("Сервер недоступен. Не удалось установить защищённое соединение с API.", 0)
+            } else {
+                BackendError::new("Соединение прервано. Обновите список перед повторной отправкой.", 0)
+            }
+        })?;
         let status = response.status();
         let code = status.as_u16();
 
@@ -218,7 +237,7 @@ impl BackendApi for HttpBackendApi {
     async fn register(&self, input: &RegisterInput) -> Result<Session, BackendError> {
         self.auth_request(
             "/v1/auth/register",
-            &json!({ "login": input.login, "password": input.password }),
+            &json!(input),
         )
         .await
     }
@@ -286,6 +305,20 @@ impl BackendApi for HttpBackendApi {
         parse_typed(self.request(Method::GET, "/v1/launcher/config", None, None).await?)
     }
 
+    async fn admin_invite(&self, token: &str, name: &str) -> Result<Value, BackendError> {
+        self.request(Method::POST, "/v1/admin/invite", Some(&json!({"name":name})), Some(token))
+            .await?.ok_or_else(bad_response)
+    }
+
+    async fn server_files(&self, token: &str, path: &str) -> Result<Value, BackendError> {
+        self.request(Method::POST, "/v1/admin/server-files", Some(&json!({"path":path})), Some(token))
+            .await?.ok_or_else(bad_response)
+    }
+
+    async fn publish_news(&self, token: &str, input: &Value) -> Result<Vec<NewsItem>, BackendError> {
+        parse_typed(self.request(Method::POST, "/v1/admin/news", Some(input), Some(token)).await?)
+    }
+
     async fn get_client_files(&self, access_token: &str) -> Result<ClientManifest, BackendError> {
         parse_typed(
             self.request(Method::GET, "/v1/admin/client-files", None, Some(access_token))
@@ -302,7 +335,21 @@ impl BackendApi for HttpBackendApi {
         body.insert("path".to_string(), Value::String(input.path.clone()));
         match (&input.url, &input.content) {
             (Some(url), None) => {
-                body.insert("url".to_string(), Value::String(url.clone()));
+                if self.base_url == "https://1.msk.game.apexnodes.xyz:24388" {
+                    let fail = || BackendError::new("Не удалось скачать архив по прямой HTTPS-ссылке (до 32 МБ)", 400);
+                    let mut response = reqwest::Client::builder().https_only(true)
+                        .redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(60))
+                        .build().map_err(|_| fail())?.get(url).send().await.map_err(|_| fail())?;
+                    if !response.status().is_success() { return Err(fail()); }
+                    let mut bytes = Vec::new();
+                    while let Some(chunk) = response.chunk().await.map_err(|_| fail())? {
+                        if bytes.len() + chunk.len() > aura_shared::MAX_CLIENT_FILE_UPLOAD_BYTES { return Err(fail()); }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    body.insert("contentBase64".into(), Value::String(base64::engine::general_purpose::STANDARD.encode(bytes)));
+                } else {
+                    body.insert("url".to_string(), Value::String(url.clone()));
+                }
             }
             (None, Some(bytes)) => {
                 body.insert(
@@ -607,7 +654,7 @@ mod tests {
         let api = HttpBackendApi::new(&base);
 
         let session = api
-            .register(&RegisterInput { login: "Newbie".into(), password: "secret1".into() })
+            .register(&RegisterInput { invite: None, login: "Newbie".into(), password: "secret1".into() })
             .await
             .unwrap();
         assert_eq!(

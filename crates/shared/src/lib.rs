@@ -259,6 +259,15 @@ pub trait BackendApi: Send + Sync {
     async fn get_launcher_config(&self) -> Result<LauncherConfig, BackendError>;
 
     /* Admin (all calls require an `admin` session; enforced by the backend too). */
+    async fn admin_invite(&self, _token: &str, _name: &str) -> Result<Value, BackendError> {
+        Err(BackendError::new("Требуется онлайн-режим", 501))
+    }
+    async fn server_files(&self, _token: &str, _path: &str) -> Result<Value, BackendError> {
+        Err(BackendError::new("Файлы сервера доступны только онлайн", 501))
+    }
+    async fn publish_news(&self, _token: &str, _input: &serde_json::Value) -> Result<Vec<NewsItem>, BackendError> {
+        Err(BackendError::new("Публикация доступна только на сервере", 501))
+    }
     async fn get_client_files(&self, access_token: &str) -> Result<ClientManifest, BackendError>;
     async fn add_client_file(
         &self,
@@ -416,6 +425,8 @@ pub struct LoginInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisterInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
     pub login: String,
     pub password: String,
 }
@@ -510,7 +521,7 @@ pub fn is_valid_register_login(login: &str) -> bool {
 pub fn validate_register_input(value: &Value) -> Result<RegisterInput, String> {
     let map = object_entries(
         value,
-        &["login", "password"],
+        &["login", "password", "invite"],
         "Некорректные данные регистрации",
     )?;
     let login = map
@@ -534,6 +545,7 @@ pub fn validate_register_input(value: &Value) -> Result<RegisterInput, String> {
         return Err("Слишком длинный пароль".to_string());
     }
     Ok(RegisterInput {
+        invite: map.get("invite").and_then(Value::as_str).map(|s| s.trim().to_owned()),
         login: login.to_string(),
         password: password.to_string(),
     })

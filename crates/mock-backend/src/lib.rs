@@ -41,16 +41,20 @@ async fn delay(ms: u64) {
 fn default_server() -> ServerInfo {
     ServerInfo {
         name: "AuraCraft".to_string(),
-        tagline: "Fabric-выживание".to_string(),
+        tagline: "Paper-выживание".to_string(),
         description:
-            "Уютный сервер на Fabric: лёгкие моды для удобства, дружное комьюнити и сезонные ивенты. Заходи и строй свою историю."
+            "Сервер выживания на Paper 26.3. Заходи и строй свою историю."
                 .to_string(),
-        host: "play.aura-craft.example".to_string(),
-        port: 25565,
+        host: "1.msk.game.apexnodes.xyz".to_string(),
+        port: std::env::var("AURA_GAME_PORT")
+            .ok()
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|port| *port != 2022)
+            .unwrap_or(22654),
         version: "26.3".to_string(),
         online: 47,
         max_online: 100,
-        tags: vec!["Fabric".into(), "26.3".into(), "Выживание".into()],
+        tags: vec!["Paper".into(), "26.3".into(), "Выживание".into()],
         players: vec![
             player("Nikitin", "Основатель", 2340.0, 14.0, true),
             player("Mira", "Архитектор", 1840.0, 328.0, true),
@@ -1295,7 +1299,7 @@ mod tests {
     async fn register_issues_refreshable_session() {
         let backend = backend();
         let session = backend
-            .register(&RegisterInput { login: "  aura_player".into(), password: PASSWORD.into() })
+            .register(&RegisterInput { invite: None, login: "  aura_player".into(), password: PASSWORD.into() })
             .await
             .unwrap();
         assert_eq!(session.profile.name, "Aura_player");
@@ -1321,7 +1325,7 @@ mod tests {
     async fn deterministic_for_same_login_case_insensitive() {
         let backend = backend();
         let registered = backend
-            .register(&RegisterInput { login: "Steve".into(), password: PASSWORD.into() })
+            .register(&RegisterInput { invite: None, login: "Steve".into(), password: PASSWORD.into() })
             .await
             .unwrap();
         let logged_in = backend.login("steve", PASSWORD).await.unwrap();
@@ -1333,7 +1337,7 @@ mod tests {
     async fn rejects_unknown_accounts_bad_passwords_duplicates_and_broken_tokens() {
         let backend = backend();
         backend
-            .register(&RegisterInput { login: "Steve".into(), password: PASSWORD.into() })
+            .register(&RegisterInput { invite: None, login: "Steve".into(), password: PASSWORD.into() })
             .await
             .unwrap();
 
@@ -1342,19 +1346,19 @@ mod tests {
         let error = backend.login("Steve", "wrong-password").await.unwrap_err();
         assert!(error.message.contains("Неверный логин или пароль"), "{}", error.message);
         let error = backend
-            .register(&RegisterInput { login: "Steve".into(), password: PASSWORD.into() })
+            .register(&RegisterInput { invite: None, login: "Steve".into(), password: PASSWORD.into() })
             .await
             .unwrap_err();
         assert!(error.message.contains("уже занят"), "{}", error.message);
         for bad_login in ["a", "bad name"] {
             let error = backend
-                .register(&RegisterInput { login: bad_login.into(), password: PASSWORD.into() })
+                .register(&RegisterInput { invite: None, login: bad_login.into(), password: PASSWORD.into() })
                 .await
                 .unwrap_err();
             assert!(error.message.contains("Логин"), "{}", error.message);
         }
         let error = backend
-            .register(&RegisterInput { login: "good_name".into(), password: "123".into() })
+            .register(&RegisterInput { invite: None, login: "good_name".into(), password: "123".into() })
             .await
             .unwrap_err();
         assert!(error.message.contains("Пароль"), "{}", error.message);
@@ -1380,7 +1384,7 @@ mod tests {
             assert_eq!(refreshed.profile.role, UserRole::Admin);
         }
         backend
-            .register(&RegisterInput { login: "Steve".into(), password: PASSWORD.into() })
+            .register(&RegisterInput { invite: None, login: "Steve".into(), password: PASSWORD.into() })
             .await
             .unwrap();
         let player = backend.login("steve", PASSWORD).await.unwrap();
@@ -1393,7 +1397,7 @@ mod tests {
     async fn stores_and_clears_skin_and_model_for_token_owner_only() {
         let backend = backend();
         backend
-            .register(&RegisterInput { login: "Steve".into(), password: PASSWORD.into() })
+            .register(&RegisterInput { invite: None, login: "Steve".into(), password: PASSWORD.into() })
             .await
             .unwrap();
         let session = backend.login("steve", PASSWORD).await.unwrap();
@@ -1434,7 +1438,7 @@ mod tests {
         assert!(error.message.contains("авторизация"), "{}", error.message);
 
         let other = backend
-            .register(&RegisterInput { login: "OtherPlayer".into(), password: PASSWORD.into() })
+            .register(&RegisterInput { invite: None, login: "OtherPlayer".into(), password: PASSWORD.into() })
             .await
             .unwrap();
         let updated = backend
@@ -1451,7 +1455,7 @@ mod tests {
         let session = {
             let first = DemoBackend::new(Some(file.clone()));
             let session = first
-                .register(&RegisterInput { login: "Persisted".into(), password: PASSWORD.into() })
+                .register(&RegisterInput { invite: None, login: "Persisted".into(), password: PASSWORD.into() })
                 .await
                 .unwrap();
             first
@@ -1520,9 +1524,9 @@ mod tests {
         let server = backend.get_server().await.unwrap();
         assert_eq!(server.name, "AuraCraft");
         assert_eq!(server.version, "26.3");
-        assert_eq!(server.tags[0], "Fabric");
-        assert_eq!(server.host, "play.aura-craft.example");
-        assert_eq!(server.port, 25565);
+        assert_eq!(server.tags[0], "Paper");
+        assert_eq!(server.host, "1.msk.game.apexnodes.xyz");
+        assert_ne!(server.port, 2022);
         assert!(server.players.len() >= 5);
 
         let news = backend.get_news().await.unwrap();

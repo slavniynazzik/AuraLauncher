@@ -236,6 +236,7 @@ export const loginSchema = z.object({
 });
 
 export const registerSchema = z.object({
+  invite: z.string().max(64).optional(),
   login: z
     .string()
     .trim()

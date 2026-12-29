@@ -5,6 +5,9 @@ import {
   isValidClientFilePath,
   type NewClientFile,
 } from '@aura/shared';
+import ServerExplorer from '../components/ServerExplorer.vue';
+import { invoke } from '@tauri-apps/api/core';
+import NewsEditor from '../components/NewsEditor.vue';
 import AuraIcon from '../components/AuraIcon.vue';
 import {
   addAdminClientFile,
@@ -38,7 +41,10 @@ let statsTimer: ReturnType<typeof setInterval> | null = null;
 onMounted(() => {
   loadEverything();
   statsTimer = setInterval(() => {
-    if (adminReady.value && state.page === 'admin') void loadAdminStats();
+    if (!adminReady.value || state.page !== 'admin') return;
+    void loadAdminStats();
+    if (state.adminFilesError && !state.adminFilesBusy && !state.adminFiles) void loadAdminClientFiles();
+    if (state.adminWhitelistError && !state.adminWhitelistBusy && !state.adminWhitelist) void loadAdminWhitelist();
   }, 30_000);
 });
 
@@ -57,7 +63,7 @@ type FileSource = 'url' | 'upload';
 const fileForm = reactive({
   category: 'mods' as FileCategory,
   filename: '',
-  source: 'url' as FileSource,
+  source: 'upload' as FileSource,
   url: '',
 });
 const fileError = ref('');
@@ -67,6 +73,18 @@ const fileInput = ref<HTMLInputElement | null>(null);
 const allFiles = computed(() => state.adminFiles?.files ?? []);
 const mods = computed(() => allFiles.value.filter((file) => file.path.startsWith('mods/')));
 const packs = computed(() => allFiles.value.filter((file) => file.path.startsWith('resourcepacks/')));
+const serverView = ref(false);
+const folder = ref<FileCategory | ''>('');
+const search = ref('');
+const selected = ref('');
+const files = computed(() => allFiles.value
+  .filter(f => (!folder.value || f.path.startsWith(folder.value+'/')) && f.path.toLowerCase().includes(search.value.trim().toLowerCase()))
+  .sort((a,b) => a.path.localeCompare(b.path)));
+function browse(dir: FileCategory | '') {
+  folder.value=dir;
+  if (dir) fileForm.category=dir;
+  selected.value=search.value='';
+}
 const fileExtension = computed(() => (fileForm.category === 'mods' ? '.jar' : '.zip'));
 
 watch(
@@ -169,7 +187,7 @@ async function submitFile(): Promise<void> {
       return;
     }
     if (file.size > MAX_CLIENT_FILE_UPLOAD_BYTES) {
-      fileError.value = 'Файл больше 32 МБ — загрузите его по ссылке';
+      fileError.value = 'Превышен лимит 32 МБ';
       return;
     }
     if (!file.name.toLowerCase().endsWith(fileExtension.value)) {
@@ -185,11 +203,12 @@ async function submitFile(): Promise<void> {
     }
   }
 
-  if (await addAdminClientFile(input)) resetFileForm();
+  if (allFiles.value.some(f=>f.path.toLowerCase()===path.toLowerCase()) && !window.confirm('Заменить '+path+' у всех игроков при следующем запуске?')) return;
+  if (await addAdminClientFile(input)) { browse(fileForm.category); resetFileForm(); }
 }
 
 /* ------------------------------------------------------------------ */
-/* Server stats (Newspaper)                                            */
+/* Server stats (Paper)                                            */
 /* ------------------------------------------------------------------ */
 
 const stats = computed(() => state.adminStats);
@@ -256,7 +275,27 @@ const players = computed(() => stats.value?.players ?? []);
 const whitelistName = ref('');
 const whitelistLocalError = ref('');
 const whitelistError = computed(() => whitelistLocalError.value || state.adminWhitelistError);
-const whitelistEntries = computed(() => state.adminWhitelist?.entries ?? []);
+const filterName=ref('');
+const pendingRemoval=ref('');
+const inviteBusy=ref(false);
+const inviteText=ref('');
+const whitelistEntries = computed(() => (state.adminWhitelist?.entries ?? []).filter(entry =>
+  entry.name.toLowerCase().includes(filterName.value.trim().toLowerCase())).sort((a,b)=>a.name.localeCompare(b.name)));
+async function invite(name:string) {
+  if(inviteBusy.value) return;
+  inviteBusy.value=true;
+  inviteText.value=whitelistLocalError.value='';
+  try {
+    const reply=await invoke<{message:string}>('admin_invite',{payload:{name}});
+    inviteText.value=reply.message;
+  } catch(e) { whitelistLocalError.value=String(e); } finally {inviteBusy.value=false}
+}
+async function removeName(name:string) {
+  if(pendingRemoval.value!==name){pendingRemoval.value=name;return}
+  if(await removeAdminWhitelistEntry(name)) {
+    pendingRemoval.value=inviteText.value='';
+  }
+}
 
 watch(whitelistName, () => {
   if (whitelistLocalError.value) whitelistLocalError.value = '';
@@ -313,7 +352,7 @@ function hueFor(name: string): number {
         <div class="banner-text">
           <span class="banner-chip"><span class="live-dot" /> Роль подтверждена</span>
           <h2>Вы вошли как {{ profile.name }}</h2>
-          <p>Управляйте файлами клиента, следите за статистикой Newspaper и доступом игроков по whitelist.</p>
+          <p>Публикуйте новости, управляйте сборкой и следите за состоянием сервера.</p>
         </div>
         <dl class="banner-meta">
           <div><dt>Роль</dt><dd>Администратор</dd></div>
@@ -325,30 +364,35 @@ function hueFor(name: string): number {
       <!-- ---------------------------------------------------------- -->
       <!-- Client files                                                -->
       <!-- ---------------------------------------------------------- -->
+      <div v-if="state.adminStatsError && state.adminFilesError" class="inline-error">
+        <span>Нет связи с сервером. Повторная проверка каждые 30 секунд.</span>
+        <button class="ghost-btn small" @click="loadEverything">Повторить сейчас</button>
+      </div>
+      <NewsEditor v-if="state.mode !== 'demo'" />
       <section class="panel-section" data-section="files">
         <div class="panel-head">
           <div>
-            <h2>Файлы клиента</h2>
-            <p>Моды и текстурпаки из клиентского манифеста. Лаунчер сам скачает их игрокам и удалит устаревшие при следующем запуске.</p>
+            <h2>Файлы клиента и сервера</h2>
+            <p>Моды и ресурспаки скачиваются игрокам. Серверные конфиги доступны только в админке.</p>
           </div>
           <button
             class="ghost-btn small"
             type="button"
             :disabled="state.adminFilesLoading || state.adminFilesBusy"
-            @click="loadAdminClientFiles"
+            v-if="!serverView" @click="loadAdminClientFiles"
           >
             <AuraIcon name="refresh" :size="14" :class="{ spin: state.adminFilesLoading }" />
             Обновить
           </button>
         </div>
 
-        <div v-if="state.adminFilesError" class="inline-error">
+        <div v-if="!serverView && state.adminFilesError" class="inline-error">
           <AuraIcon name="alert" :size="15" />
           <span>{{ state.adminFilesError }}</span>
         </div>
 
-        <div class="files-grid">
-          <section class="card">
+        <div class="files-grid" :class="{ expanded: serverView }">
+          <section v-show="!serverView" class="card">
             <div class="card-head">
               <span class="card-ico"><AuraIcon name="folder" :size="18" /></span>
               <div>
@@ -423,7 +467,7 @@ function hueFor(name: string): number {
             </div>
 
             <div v-if="fileForm.source === 'url'" class="field">
-              <label for="file-url">Прямая ссылка http(s)</label>
+              <label for="file-url">Прямая HTTPS-ссылка без перенаправлений</label>
               <input
                 id="file-url"
                 v-model="fileForm.url"
@@ -475,73 +519,49 @@ function hueFor(name: string): number {
             <div class="card-head">
               <span class="card-ico"><AuraIcon name="download" :size="18" /></span>
               <div>
-                <h2>Манифест клиента</h2>
-                <p>
+                <h2>{{ serverView ? 'Проводник сервера' : 'Проводник клиента' }}</h2>
+                <p v-if="serverView">Только для администраторов · без синхронизации с игроками</p>
+                <p v-else>
                   Версия: <strong>{{ state.adminFiles ? state.adminFiles.version : '—' }}</strong>
                   · файлов: {{ allFiles.length }}
                 </p>
               </div>
             </div>
 
-            <div v-if="state.adminFilesLoading && !state.adminFiles" class="loading-line">
+            <div v-if="state.mode !== 'demo'" class="segmented" aria-label="Расположение">
+              <button :class="{active: !serverView}" @click="serverView=false">Клиент</button>
+              <button :class="{active: serverView}" @click="serverView=true">Сервер</button>
+            </div>
+            <ServerExplorer v-if="serverView" />
+            <div v-else-if="state.adminFilesLoading && !state.adminFiles" class="loading-line">
               <span class="mini-spinner" />
               Загружаем манифест…
             </div>
 
             <template v-else>
-              <div class="file-group">
-                <div class="group-head">
-                  <span class="group-title"><AuraIcon name="folder" :size="14" /> Моды</span>
-                  <span class="count-chip">{{ mods.length }}</span>
-                </div>
-                <div v-if="mods.length" class="file-list">
-                  <article v-for="file in mods" :key="file.path" class="file-row">
-                    <span class="file-ico"><AuraIcon name="folder" :size="15" /></span>
-                    <div class="file-info">
-                      <strong>{{ file.path }}</strong>
-                      <span>{{ formatBytes(file.size) }} · SHA-1 {{ shortSha1(file.sha1) }}…</span>
+              <nav class="crumbs">
+                <button type="button" @click="browse('')">Клиент</button>
+                <span v-if="folder"> / {{ folder }}</span>
+              </nav>
+              <input v-model="search" class="text-input" placeholder="Поиск по имени файла" aria-label="Поиск по имени файла" />
+              <div class="explorer">
+                <template v-if="!folder && !search.trim()">
+                  <button class="dir" @click="browse('mods')"><AuraIcon name="folder" :size="19" />mods <small>{{ mods.length }} файлов ›</small></button>
+                  <button class="dir" @click="browse('resourcepacks')"><AuraIcon name="folder" :size="19" />resourcepacks <small>{{ packs.length }} файлов ›</small></button>
+                </template>
+                <template v-else>
+                  <button v-if="folder" class="dir" @click="browse('')">← На уровень выше</button>
+                  <article v-for="file in files" :key="file.path" class="file-row">
+                    <div class="file-info"><strong :title="file.path">{{ folder ? file.path.split('/')[1] : file.path }}</strong>
+                      <span :title="file.sha1">{{ formatBytes(file.size) }} · SHA-1 {{ shortSha1(file.sha1) }}…</span>
                     </div>
-                    <button
-                      class="row-remove"
-                      type="button"
-                      :disabled="state.adminFilesBusy"
-                      :title="`Удалить ${file.path}`"
-                      @click="removeAdminClientFile(file.path)"
-                    >
-                      <AuraIcon name="close" :size="13" />
-                      Удалить
-                    </button>
+                    <button class="row-remove" :disabled="state.adminFilesBusy" @click="selected = selected === file.path ? '' : file.path">{{ selected === file.path ? 'Отмена' : 'Удалить' }}</button>
+                    <button v-if="selected === file.path" class="row-remove" :disabled="state.adminFilesBusy" @click="removeAdminClientFile(file.path)">Подтвердить</button>
                   </article>
-                </div>
-                <p v-else class="empty-line">Модов пока нет — добавьте .jar в форме слева.</p>
+                  <p v-if="!files.length" class="empty-line">{{ search ? 'Совпадений нет' : 'Папка пуста' }}</p>
+                </template>
               </div>
-
-              <div class="file-group">
-                <div class="group-head">
-                  <span class="group-title"><AuraIcon name="folder" :size="14" /> Текстурпаки</span>
-                  <span class="count-chip">{{ packs.length }}</span>
-                </div>
-                <div v-if="packs.length" class="file-list">
-                  <article v-for="file in packs" :key="file.path" class="file-row">
-                    <span class="file-ico"><AuraIcon name="star" :size="15" /></span>
-                    <div class="file-info">
-                      <strong>{{ file.path }}</strong>
-                      <span>{{ formatBytes(file.size) }} · SHA-1 {{ shortSha1(file.sha1) }}…</span>
-                    </div>
-                    <button
-                      class="row-remove"
-                      type="button"
-                      :disabled="state.adminFilesBusy"
-                      :title="`Удалить ${file.path}`"
-                      @click="removeAdminClientFile(file.path)"
-                    >
-                      <AuraIcon name="close" :size="13" />
-                      Удалить
-                    </button>
-                  </article>
-                </div>
-                <p v-else class="empty-line">Текстурпаков пока нет — добавьте .zip в форме слева.</p>
-              </div>
+              <p class="hint">Изменения применятся перед следующим запуском игры. Личные файлы вне сборки не удаляются.</p>
             </template>
           </section>
         </div>
@@ -554,7 +574,7 @@ function hueFor(name: string): number {
         <div class="panel-head">
           <div>
             <h2>Статистика сервера</h2>
-            <p>Метрики из плагина Newspaper: TPS, MSPT, память, аптайм и список игроков онлайн.</p>
+            <p>Метрики из плагина Paper: TPS, MSPT, память, аптайм и список игроков онлайн.</p>
           </div>
           <button
             class="ghost-btn small"
@@ -575,7 +595,7 @@ function hueFor(name: string): number {
         <section class="card stats-card">
           <div v-if="state.adminStatsLoading && !hasStats" class="loading-line">
             <span class="mini-spinner" />
-            Запрашиваем статистику Newspaper…
+            Запрашиваем статистику Paper…
           </div>
 
           <template v-if="stats">
@@ -585,8 +605,8 @@ function hueFor(name: string): number {
                 {{ stats.source }}
               </span>
               <span class="source-hint">
-                <template v-if="stats.simulated">Демо-симуляция: в HTTP-режиме метрики приходят с бэкенда Newspaper</template>
-                <template v-else>{{ stats.connected ? 'Newspaper на связи' : 'Newspaper недоступен' }}</template>
+                <template v-if="stats.simulated">Демо-симуляция: в HTTP-режиме метрики приходят с бэкенда Paper</template>
+                <template v-else>{{ stats.connected ? 'Paper на связи' : 'Paper недоступен' }}</template>
               </span>
               <span class="source-time">{{ stats.serverVersion }} · обновлено {{ formatUpdated(stats.updatedAt) }}</span>
             </div>
@@ -616,7 +636,7 @@ function hueFor(name: string): number {
           </template>
 
           <p v-else-if="!state.adminStatsLoading && !state.adminStatsError" class="empty-line">
-            Нет данных статистики. Нажмите «Обновить» или проверьте подключение Newspaper.
+            Нет данных статистики. Нажмите «Обновить» или проверьте подключение Paper.
           </p>
         </section>
       </section>
@@ -681,6 +701,8 @@ function hueFor(name: string): number {
             </form>
           </div>
 
+          <input v-model="filterName" class="text-input" placeholder="Поиск по нику" aria-label="Поиск по нику" />
+          <div v-if="inviteText" class="wl-row"><code style="user-select:text">{{ inviteText }}</code><button class="ghost-btn small" @click="inviteText=''">Скрыть</button></div>
           <div v-if="whitelistError" class="inline-error">
             <AuraIcon name="alert" :size="15" />
             <span>{{ whitelistError }}</span>
@@ -696,22 +718,24 @@ function hueFor(name: string): number {
               <span class="wl-avatar" :style="{ '--hue': hueFor(entry.name) }">{{ initial(entry.name) }}</span>
               <div class="file-info">
                 <strong>{{ entry.name }}</strong>
-                <span>Добавлен {{ formatDate(entry.addedAt) }} · {{ entry.uuid }}</span>
+                <span>{{ entry.addedAt ? formatDate(entry.addedAt) + " · " : "" }}{{ entry.uuid }}</span>
               </div>
+              <button v-if="state.mode==='http'" class="ghost-btn small" :disabled="inviteBusy || state.adminWhitelistBusy" @click="invite(entry.name)">Код регистрации</button>
+              <button v-if="pendingRemoval===entry.name" class="ghost-btn small" @click="pendingRemoval=''">Отмена</button>
               <button
                 class="row-remove"
                 type="button"
-                :disabled="state.adminWhitelistBusy"
+                :disabled="state.adminWhitelistBusy || entry.name===profile?.name"
                 :title="`Убрать ${entry.name} из whitelist`"
                 :aria-label="`Убрать ${entry.name} из whitelist`"
-                @click="removeAdminWhitelistEntry(entry.name)"
+                @click="removeName(entry.name)"
               >
                 <AuraIcon name="close" :size="13" />
-                Убрать
+                {{ pendingRemoval===entry.name?'Подтвердить':'Убрать' }}
               </button>
             </article>
           </div>
-          <p v-else class="empty-line">Whitelist пуст — добавьте первого игрока в поле выше.</p>
+          <p v-else-if="!whitelistError" class="empty-line">{{ filterName?'Игрок не найден':'Белый список пуст' }}</p>
         </section>
       </section>
     </template>
@@ -929,6 +953,13 @@ function hueFor(name: string): number {
   font-weight: 500;
   color: var(--muted);
 }
+.crumbs {margin:14px 0;font-weight:700}
+.crumbs button {color:#ffb699}
+.explorer {max-height:360px;min-height:180px;overflow:auto;margin:12px 0}
+.dir {display:flex;align-items:center;width:100%;padding:14px;gap:12px;border-radius:12px;color:inherit;font-weight:700}
+.dir:hover {background:#ffffff12}
+.dir small {margin-left:auto;opacity:.72}
+.files-grid.expanded {grid-template-columns: minmax(0,1fr)}
 .files-grid {
   display: grid;
   grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.15fr);
