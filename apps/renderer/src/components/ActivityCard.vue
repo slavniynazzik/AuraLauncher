@@ -270,11 +270,11 @@ function primary(): void {
   box-shadow: 0 14px 24px -10px rgba(240, 85, 92, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.35);
   transition: transform 0.2s var(--ease), filter 0.2s ease;
 }
-.round-btn:hover {
+.round-btn:hover:not(:disabled) {
   transform: translateY(-2px) scale(1.04);
   filter: brightness(1.06);
 }
-.round-btn:active {
+.round-btn:active:not(:disabled) {
   transform: scale(0.95);
 }
 .round-btn.stop {

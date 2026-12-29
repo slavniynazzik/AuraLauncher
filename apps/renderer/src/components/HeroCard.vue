@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, nextTick, reactive, ref } from 'vue';
 import AuraIcon from './AuraIcon.vue';
 import HeroArt from './HeroArt.vue';
 import { isBusy, play, refreshServer, state, stopGame, submitLogin, submitRegister } from '../app/store';
@@ -7,6 +7,8 @@ import { isBusy, play, refreshServer, state, stopGame, submitLogin, submitRegist
 const form = reactive({ login: '', password: '', confirm: '' });
 const authMode = ref<'login' | 'register'>('login');
 const confirmError = ref('');
+const loginTab = ref<HTMLButtonElement | null>(null);
+const registerTab = ref<HTMLButtonElement | null>(null);
 const localError = computed(() => {
   if (confirmError.value) return confirmError.value;
   return authMode.value === 'register' ? state.registerError : state.loginError;
@@ -19,6 +21,18 @@ function switchAuthMode(mode: 'login' | 'register'): void {
   state.loginError = '';
   state.registerError = '';
   form.confirm = '';
+}
+
+function onAuthTabsKeydown(event: KeyboardEvent): void {
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  if (state.loginPending) return;
+  let next: 'login' | 'register';
+  if (event.key === 'Home') next = 'login';
+  else if (event.key === 'End') next = 'register';
+  else next = authMode.value === 'login' ? 'register' : 'login';
+  switchAuthMode(next);
+  void nextTick(() => (next === 'login' ? loginTab.value : registerTab.value)?.focus());
 }
 
 const server = computed(() => state.server);
@@ -183,24 +197,28 @@ async function onLogin(): Promise<void> {
           }}
         </p>
 
-        <div class="auth-tabs" role="tablist" aria-label="Вход или регистрация">
+        <div class="auth-tabs" role="tablist" aria-label="Вход или регистрация" @keydown="onAuthTabsKeydown">
           <button
+            ref="loginTab"
             class="auth-tab"
             :class="{ active: authMode === 'login' }"
             type="button"
             role="tab"
-            :aria-selected="authMode === 'login'"
+            :aria-selected="authMode === 'login' ? 'true' : 'false'"
+            :tabindex="authMode === 'login' ? 0 : -1"
             :disabled="state.loginPending"
             @click="switchAuthMode('login')"
           >
             Вход
           </button>
           <button
+            ref="registerTab"
             class="auth-tab"
             :class="{ active: authMode === 'register' }"
             type="button"
             role="tab"
-            :aria-selected="authMode === 'register'"
+            :aria-selected="authMode === 'register' ? 'true' : 'false'"
+            :tabindex="authMode === 'register' ? 0 : -1"
             :disabled="state.loginPending"
             @click="switchAuthMode('register')"
           >
@@ -216,6 +234,7 @@ async function onLogin(): Promise<void> {
             dense
             hide-details="auto"
             placeholder="Логин"
+            aria-label="Логин"
             autocomplete="username"
             spellcheck="false"
             :disabled="state.loginPending"
@@ -228,6 +247,7 @@ async function onLogin(): Promise<void> {
             hide-details="auto"
             type="password"
             placeholder="Пароль"
+            aria-label="Пароль"
             :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'"
             :disabled="state.loginPending"
           />
@@ -240,6 +260,7 @@ async function onLogin(): Promise<void> {
             hide-details="auto"
             type="password"
             placeholder="Повторите пароль"
+            aria-label="Повторите пароль"
             autocomplete="new-password"
             :disabled="state.loginPending"
           />
@@ -385,12 +406,12 @@ async function onLogin(): Promise<void> {
   box-shadow: 0 16px 28px -14px rgba(58, 12, 26, 0.7), inset 0 1px 0 #fff;
   transition: transform 0.22s var(--ease), box-shadow 0.22s var(--ease), background 0.22s ease;
 }
-.play-btn:hover {
+.play-btn:hover:not(:disabled) {
   transform: translateY(-2px);
   background: #ffffff;
   box-shadow: 0 20px 34px -14px rgba(58, 12, 26, 0.8), inset 0 1px 0 #fff;
 }
-.play-btn:active {
+.play-btn:active:not(:disabled) {
   transform: translateY(0) scale(0.98);
 }
 .play-btn:disabled {
@@ -403,7 +424,7 @@ async function onLogin(): Promise<void> {
   color: #ffe9e2;
   box-shadow: 0 16px 28px -14px rgba(20, 4, 10, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
-.play-btn--stop:hover {
+.play-btn--stop:hover:not(:disabled) {
   background: linear-gradient(135deg, #4a182b, #33101d);
 }
 .play-ico {

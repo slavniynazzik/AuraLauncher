@@ -94,6 +94,7 @@ async function doLogout(): Promise<void> {
               color="#F0645C"
               track-color="rgba(255,232,226,0.18)"
               hide-details
+              aria-label="Оперативная память для Minecraft, в мегабайтах"
               class="memory-slider"
             />
             <div class="range-labels">
@@ -108,7 +109,14 @@ async function doLogout(): Promise<void> {
               <strong>Сворачивать лаунчер при запуске игры</strong>
               <span>Окно лаунчера спрячется в панель задач, когда Minecraft начнёт загружаться.</span>
             </div>
-            <v-switch v-model="form.minimizeOnLaunch" color="#F0645C" hide-details inset class="aura-switch" />
+            <v-switch
+              v-model="form.minimizeOnLaunch"
+              color="#F0645C"
+              hide-details
+              inset
+              aria-label="Сворачивать лаунчер при запуске игры"
+              class="aura-switch"
+            />
           </div>
         </section>
 
@@ -428,10 +436,10 @@ async function doLogout(): Promise<void> {
 .profile-text code {
   font-family: 'Cascadia Mono', 'Consolas', monospace;
   font-size: 10px;
+  line-height: 1.45;
   color: var(--faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 .mode-pill {
   flex: none;
@@ -478,11 +486,11 @@ async function doLogout(): Promise<void> {
   cursor: pointer;
   transition: background 0.2s ease, transform 0.2s var(--ease);
 }
-.ghost-btn:hover {
+.ghost-btn:hover:not(:disabled) {
   background: rgba(255, 233, 226, 0.12);
 }
-.ghost-btn:active,
-.ghost-danger:active {
+.ghost-btn:active:not(:disabled),
+.ghost-danger:active:not(:disabled) {
   transform: scale(0.97);
 }
 .ghost-danger {
@@ -491,7 +499,7 @@ async function doLogout(): Promise<void> {
   background: rgba(255, 107, 107, 0.08);
   color: #ffc9c2;
 }
-.ghost-danger:hover {
+.ghost-danger:hover:not(:disabled) {
   background: rgba(255, 107, 107, 0.16);
 }
 .ghost-btn:disabled,
@@ -578,7 +586,7 @@ async function doLogout(): Promise<void> {
   box-shadow: 0 14px 24px -12px rgba(240, 85, 92, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.3);
   transition: transform 0.2s var(--ease), filter 0.2s ease;
 }
-.primary-btn:hover {
+.primary-btn:hover:not(:disabled) {
   transform: translateY(-1px);
   filter: brightness(1.06);
 }

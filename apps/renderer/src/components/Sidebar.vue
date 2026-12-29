@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import AuraIcon from './AuraIcon.vue';
 import Avatar from './Avatar.vue';
 import { isAdmin, isBusy, logout, setPage, state, type PageId } from '../app/store';
@@ -13,6 +13,7 @@ const baseItems: Array<{ id: PageId; icon: string; label: string }> = [
 ];
 
 const menuOpen = ref(false);
+const avatarBtn = ref<HTMLButtonElement | null>(null);
 const busy = computed(() => isBusy());
 const admin = computed(() => isAdmin());
 const items = computed(() => {
@@ -37,6 +38,12 @@ function go(page: PageId): void {
 async function doLogout(): Promise<void> {
   menuOpen.value = false;
   await logout();
+}
+
+function closeMenu(returnFocus = false): void {
+  if (!menuOpen.value) return;
+  menuOpen.value = false;
+  if (returnFocus) void nextTick(() => avatarBtn.value?.focus());
 }
 </script>
 
@@ -75,14 +82,41 @@ async function doLogout(): Promise<void> {
 
     <div class="spacer" />
 
-    <div class="rail-status" :class="{ online: Boolean(state.server) }" :data-tip="state.server ? 'Сервер на связи' : 'Нет связи с сервером'">
+    <div
+      class="rail-status"
+      :class="{ online: Boolean(state.server) }"
+      role="img"
+      :aria-label="state.server ? 'Сервер на связи' : 'Нет связи с сервером'"
+      :data-tip="state.server ? 'Сервер на связи' : 'Нет связи с сервером'"
+    >
       <span class="dot" />
     </div>
 
-    <div class="account">
-      <div v-if="menuOpen" class="pop-backdrop" @click="menuOpen = false" />
+    <div class="account" @keydown.esc="closeMenu(true)">
+      <button
+        ref="avatarBtn"
+        class="avatar-btn"
+        type="button"
+        :aria-label="state.profile ? 'Аккаунт' : 'Гость'"
+        :aria-expanded="menuOpen ? 'true' : 'false'"
+        aria-controls="account-pop"
+        :data-tip="state.profile ? state.profile.name : 'Войти'"
+        @click="menuOpen = !menuOpen"
+      >
+        <Avatar
+          v-if="state.profile"
+          :name="state.profile.name"
+          :hue="hue"
+          :size="42"
+          ring
+          :skin-url="state.profile.skinUrl"
+          :skin-model="state.profile.skinModel"
+        />
+        <span v-else class="guest-avatar large"><AuraIcon name="user" :size="19" /></span>
+      </button>
+      <div v-if="menuOpen" class="pop-backdrop" @click="closeMenu()" />
       <transition name="pop">
-        <div v-if="menuOpen" class="account-pop">
+        <div v-if="menuOpen" id="account-pop" class="account-pop">
           <template v-if="state.profile">
             <div class="pop-head">
               <Avatar :name="state.profile.name" :hue="hue" :size="38" :skin-url="state.profile.skinUrl" :skin-model="state.profile.skinModel" />
@@ -93,15 +127,15 @@ async function doLogout(): Promise<void> {
                 </span>
               </div>
             </div>
-            <button class="pop-item" @click="go('profile')">
+            <button class="pop-item" type="button" @click="go('profile')">
               <AuraIcon name="user" :size="16" />
               Личный кабинет
             </button>
-            <button v-if="admin" class="pop-item" @click="go('admin')">
+            <button v-if="admin" class="pop-item" type="button" @click="go('admin')">
               <AuraIcon name="shield" :size="16" />
               Админ-панель
             </button>
-            <button class="pop-item pop-item--danger" :disabled="state.loggingOut" @click="doLogout">
+            <button class="pop-item pop-item--danger" type="button" :disabled="state.loggingOut" @click="doLogout">
               <AuraIcon name="logout" :size="16" />
               Выйти из аккаунта
             </button>
@@ -117,18 +151,6 @@ async function doLogout(): Promise<void> {
           </template>
         </div>
       </transition>
-      <button class="avatar-btn" :aria-label="state.profile ? 'Аккаунт' : 'Гость'" :data-tip="state.profile ? state.profile.name : 'Войти'" @click="menuOpen = !menuOpen">
-        <Avatar
-          v-if="state.profile"
-          :name="state.profile.name"
-          :hue="hue"
-          :size="42"
-          ring
-          :skin-url="state.profile.skinUrl"
-          :skin-model="state.profile.skinModel"
-        />
-        <span v-else class="guest-avatar large"><AuraIcon name="user" :size="19" /></span>
-      </button>
     </div>
   </aside>
 </template>
@@ -301,10 +323,10 @@ async function doLogout(): Promise<void> {
   cursor: pointer;
   transition: background 0.2s ease;
 }
-.pop-item:hover {
+.pop-item:hover:not(:disabled) {
   background: rgba(255, 232, 226, 0.13);
 }
-.pop-item--danger:hover {
+.pop-item--danger:hover:not(:disabled) {
   background: rgba(255, 110, 110, 0.18);
   color: #ffd9d4;
 }
@@ -346,7 +368,8 @@ async function doLogout(): Promise<void> {
   z-index: 60;
   box-shadow: 0 10px 24px -12px rgba(0, 0, 0, 0.7);
 }
-[data-tip]:hover::after {
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after {
   opacity: 1;
   transform: translateY(-50%) translateX(0);
   transition-delay: 0.15s;

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import AuraIcon from '../components/AuraIcon.vue';
-import { isBusy, play, state, stopGame } from '../app/store';
+import { isBusy, play, setPage, state, stopGame } from '../app/store';
 
 const logEl = ref<HTMLElement | null>(null);
 
 const status = computed(() => state.launch.status);
 const active = computed(() => isBusy());
+const guestLocked = computed(() => !state.profile && !active.value);
 
 const percent = computed(() => {
   const progress = state.launch.progress;
@@ -15,6 +16,7 @@ const percent = computed(() => {
 });
 
 const statusIcon = computed(() => {
+  if (guestLocked.value) return 'user';
   switch (status.value) {
     case 'preparing':
     case 'downloading':
@@ -34,8 +36,25 @@ const statusIcon = computed(() => {
 const spinning = computed(() => ['preparing', 'downloading', 'launching', 'stopping'].includes(status.value));
 
 const primaryLabel = computed(() => {
+  if (guestLocked.value) return 'Войти в аккаунт';
   if (active.value) return status.value === 'running' ? 'Остановить игру' : 'Отменить запуск';
   return status.value === 'error' ? 'Повторить запуск' : 'Запустить игру';
+});
+
+const statusTitle = computed(() => {
+  if (guestLocked.value) return 'Требуется вход в аккаунт';
+  return state.launch.message;
+});
+
+const statusSubtitle = computed(() => {
+  if (guestLocked.value) return 'Войдите или зарегистрируйтесь на главной, чтобы запустить игру.';
+  const progress = state.launch.progress;
+  if (progress) {
+    const percentPart = progress.total > 0 ? ` · ${percent.value}%` : '';
+    return `${progress.label}: ${progress.current} / ${progress.total}${percentPart}`;
+  }
+  if (status.value === 'running' && state.launch.address) return `Подключение: ${state.launch.address}`;
+  return `Версия ${state.server?.version ?? state.config.version} · Java ${state.config.javaMajor} · ${state.settings.memoryMb} МБ памяти`;
 });
 
 const steps = [
@@ -47,6 +66,10 @@ const steps = [
 ];
 
 function toggle(): void {
+  if (guestLocked.value) {
+    setPage('home');
+    return;
+  }
   if (active.value) void stopGame();
   else void play();
 }
@@ -81,16 +104,11 @@ onMounted(scrollToBottom);
         <span class="status-ico"><AuraIcon :name="statusIcon" :size="26" :class="{ spin: spinning }" /></span>
         <div class="status-copy">
           <span class="eyebrow">Состояние</span>
-          <h2>{{ state.launch.message }}</h2>
-          <p v-if="state.launch.progress">
-            {{ state.launch.progress.label }}: {{ state.launch.progress.current }} / {{ state.launch.progress.total }}
-            <template v-if="state.launch.progress.total > 0"> · {{ percent }}%</template>
-          </p>
-          <p v-else-if="status === 'running' && state.launch.address">Подключение: {{ state.launch.address }}</p>
-          <p v-else>Версия {{ state.server?.version ?? state.config.version }} · Java {{ state.config.javaMajor }} · {{ state.settings.memoryMb }} МБ памяти</p>
+          <h2>{{ statusTitle }}</h2>
+          <p>{{ statusSubtitle }}</p>
         </div>
         <button class="primary-btn" :class="{ stop: active }" type="button" :disabled="status === 'stopping'" @click="toggle">
-          <AuraIcon :name="active ? 'stop' : 'play'" :size="15" />
+          <AuraIcon :name="guestLocked ? 'user' : active ? 'stop' : 'play'" :size="15" />
           {{ primaryLabel }}
         </button>
       </div>
@@ -99,7 +117,7 @@ onMounted(scrollToBottom);
         <span :style="{ width: status === 'downloading' && state.launch.progress ? `${Math.max(percent, 3)}%` : '100%' }" />
       </div>
 
-      <div v-if="state.launch.status === 'error' && state.launch.error" class="err">
+      <div v-if="!guestLocked && state.launch.status === 'error' && state.launch.error" class="err">
         <AuraIcon name="alert" :size="15" />
         <span>{{ state.launch.error }}</span>
       </div>
@@ -123,7 +141,8 @@ onMounted(scrollToBottom);
           </template>
           <div v-else class="log-empty">
             <AuraIcon name="news" :size="22" />
-            <span>Журнал пуст. Нажмите «Запустить игру» — здесь появятся шаги подготовки и вывод Minecraft.</span>
+            <span v-if="guestLocked">Журнал пуст. Войдите в аккаунт и запустите игру — здесь появятся шаги подготовки и вывод Minecraft.</span>
+            <span v-else>Журнал пуст. Нажмите «Запустить игру» — здесь появятся шаги подготовки и вывод Minecraft.</span>
           </div>
         </div>
       </section>
@@ -253,7 +272,7 @@ onMounted(scrollToBottom);
   box-shadow: 0 14px 24px -12px rgba(240, 85, 92, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.3);
   transition: transform 0.2s var(--ease), filter 0.2s ease;
 }
-.primary-btn:hover {
+.primary-btn:hover:not(:disabled) {
   transform: translateY(-1px);
   filter: brightness(1.06);
 }
@@ -361,7 +380,7 @@ onMounted(scrollToBottom);
 }
 .ln-time {
   flex: none;
-  color: rgba(252, 228, 222, 0.28);
+  color: rgba(252, 228, 222, 0.5);
   font-variant-numeric: tabular-nums;
 }
 .ln-text {

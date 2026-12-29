@@ -40,10 +40,14 @@ const filtered = computed<NewsItem[]>(() => {
       <NewsCard v-for="item in filtered" :key="item.id" :item="item" wide @open="openNews(item.id)" />
     </div>
     <div v-else class="empty">
-      <AuraIcon name="search" :size="22" />
-      <div>
+      <AuraIcon :name="query ? 'search' : 'news'" :size="22" />
+      <div v-if="query">
         <strong>Ничего не нашлось</strong>
         <span>Попробуйте изменить запрос или сбросить поиск.</span>
+      </div>
+      <div v-else>
+        <strong>Новостей пока нет</strong>
+        <span>Загляните позже — здесь появятся обновления сервера.</span>
       </div>
     </div>
   </div>
@@ -92,10 +96,10 @@ const filtered = computed<NewsItem[]>(() => {
   cursor: pointer;
   transition: background 0.2s ease, transform 0.2s var(--ease);
 }
-.ghost-btn:hover {
+.ghost-btn:hover:not(:disabled) {
   background: rgba(255, 233, 226, 0.12);
 }
-.ghost-btn:active {
+.ghost-btn:active:not(:disabled) {
   transform: scale(0.97);
 }
 .ghost-btn:disabled {
@@ -115,13 +119,24 @@ const filtered = computed<NewsItem[]>(() => {
   font-weight: 600;
 }
 .search-note button {
-  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: 32px;
+  margin: -6px -8px -6px auto;
+  padding: 6px 10px;
   border: 0;
+  border-radius: 10px;
   background: transparent;
   color: var(--accent-2);
+  font-family: inherit;
   font-weight: 700;
   font-size: 12.5px;
   cursor: pointer;
+  transition: background 0.2s ease;
+}
+.search-note button:hover {
+  background: rgba(255, 233, 226, 0.08);
 }
 .grid {
   display: grid;

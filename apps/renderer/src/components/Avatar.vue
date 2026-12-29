@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import type { SkinModel } from '@aura/shared';
 import SkinFace from './SkinFace.vue';
+import { isPreviewableSkinUrl } from '../app/skin';
 
 const props = withDefaults(
   defineProps<{
@@ -31,11 +32,14 @@ const style = computed(() => ({
   fontSize: `${Math.max(10, Math.round(props.size * 0.36))}px`,
   background: `linear-gradient(140deg, hsl(${props.hue} 78% 68%) 0%, hsl(${(props.hue + 28) % 360} 62% 46%) 100%)`,
 }));
+
+// Remote https skins cannot load under the launcher CSP; show initials instead.
+const showSkin = computed(() => isPreviewableSkinUrl(props.skinUrl));
 </script>
 
 <template>
   <span class="avatar-wrap" :class="{ ring }" :style="{ width: `${size}px`, height: `${size}px` }">
-    <SkinFace v-if="skinUrl" :skin-url="skinUrl" :size="size" :model="skinModel" :title="name" />
+    <SkinFace v-if="showSkin" :skin-url="skinUrl || ''" :size="size" :model="skinModel" :title="name" />
     <span v-else class="avatar" :style="style" :title="name">{{ initials }}</span>
   </span>
 </template>

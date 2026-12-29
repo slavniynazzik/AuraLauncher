@@ -11,7 +11,7 @@
   --stroke-strong: rgba(255, 226, 220, 0.14);
   --text: #fcefeb;
   --muted: rgba(252, 228, 222, 0.64);
-  --faint: rgba(252, 228, 222, 0.4);
+  --faint: rgba(252, 228, 222, 0.52);
   --accent: #f0645c;
   --accent-2: #f59a63;
   --accent-3: #ffb27a;
@@ -218,16 +218,19 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-height: 32px;
+  margin: -4px 0;
   border: 0;
+  border-radius: 8px;
   background: transparent;
   color: var(--faint);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   transition: color 0.2s ease;
-  padding: 4px 2px;
+  padding: 6px 4px;
 }
-.link-btn:hover {
+.link-btn:hover:not(:disabled) {
   color: var(--text);
 }
 

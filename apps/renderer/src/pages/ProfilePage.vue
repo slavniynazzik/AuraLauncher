@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import type { ProfilePatch, SkinModel } from '@aura/shared';
 import AuraIcon from '../components/AuraIcon.vue';
 import SkinFace from '../components/SkinFace.vue';
 import { formatHours } from '../app/format';
+import { isPreviewableSkinUrl } from '../app/skin';
 import { cleanError, saveProfile, setPage, state } from '../app/store';
 
 const MAX_SKIN_BYTES = 280_000;
 const fileInput = ref<HTMLInputElement | null>(null);
+const classicBtn = ref<HTMLButtonElement | null>(null);
+const slimBtn = ref<HTMLButtonElement | null>(null);
 const pendingFile = ref<string | null>(null);
 const pendingRemove = ref(false);
 const urlInput = ref('');
@@ -42,10 +45,36 @@ watch(
   },
 );
 
-const currentSavedSkin = computed(() => (pendingRemove.value ? '' : profile.value?.skinUrl ?? ''));
-const previewUrl = computed(() => pendingFile.value || urlInput.value.trim() || currentSavedSkin.value);
+const pendingUrl = computed(() => urlInput.value.trim());
+const validPendingUrl = computed(() => /^https:\/\/[^\s]+$/i.test(pendingUrl.value));
+const savedSkinPreviewUrl = computed(() => {
+  if (pendingRemove.value) return '';
+  const saved = profile.value?.skinUrl ?? '';
+  return isPreviewableSkinUrl(saved) ? saved : '';
+});
+const savedSkinHasPreview = computed(() => isPreviewableSkinUrl(profile.value?.skinUrl));
+// Only inline PNG data URLs can be loaded under the launcher CSP; https links
+// and half-typed URLs must never reach CSS `url(...)` (CSP violation / broken image).
+const previewUrl = computed(() => pendingFile.value || savedSkinPreviewUrl.value);
 const modelHint = computed(() => (model.value === 'slim' ? 'Slim (Alex): руки 3 пикселя' : 'Classic (Steve): руки 4 пикселя'));
 const savedModelLabel = computed(() => ((profile.value?.skinModel ?? 'classic') === 'slim' ? 'Slim' : 'Classic'));
+
+function setModel(next: SkinModel): void {
+  if (state.profileSaving) return;
+  model.value = next;
+}
+
+function onModelKeydown(event: KeyboardEvent): void {
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  if (state.profileSaving) return;
+  let next: SkinModel;
+  if (event.key === 'Home') next = 'classic';
+  else if (event.key === 'End') next = 'slim';
+  else next = model.value === 'classic' ? 'slim' : 'classic';
+  model.value = next;
+  void nextTick(() => (next === 'classic' ? classicBtn.value : slimBtn.value)?.focus());
+}
 
 const dirty = computed(() => {
   if (pendingFile.value || pendingRemove.value || urlInput.value.trim()) return true;
@@ -191,20 +220,14 @@ async function save(): Promise<void> {
           <div class="skin-stage">
             <div class="skin-preview">
               <SkinFace v-if="previewUrl" :skin-url="previewUrl" :size="112" :model="model" :title="profile.name" />
-              <SkinFace
-                v-else-if="profile.skinUrl"
-                :skin-url="profile.skinUrl"
-                :size="112"
-                :model="profile.skinModel ?? 'classic'"
-                :title="profile.name"
-              />
               <span v-else class="avatar big-avatar" :style="{ '--hue': hue }">{{ profile.name.slice(0, 2).toUpperCase() }}</span>
               <div class="skin-meta">
                 <strong>{{ profile.name }}</strong>
                 <span>Модель: {{ model }} · {{ modelHint }}</span>
                 <span v-if="pendingFile">Выбран новый файл — нажмите «Сохранить скин»</span>
                 <span v-else-if="pendingRemove">Скин будет удалён после сохранения</span>
-                <span v-else-if="profile.skinUrl">Скин сохранён</span>
+                <span v-else-if="validPendingUrl">Скин по ссылке применится после сохранения</span>
+                <span v-else-if="profile.skinUrl">Скин сохранён{{ savedSkinHasPreview ? '' : ' · предпросмотр https-ссылки недоступен' }}</span>
                 <span v-else>Скин по умолчанию (без загрузки)</span>
               </div>
             </div>
@@ -241,20 +264,22 @@ async function save(): Promise<void> {
               :disabled="state.profileSaving || Boolean(pendingFile)"
               @change="applyUrl"
             />
-            <p class="hint">Прямая https-ссылка на PNG 64×64. Если выбран файл, ссылка игнорируется.</p>
+            <p class="hint">Прямая https-ссылка на PNG 64×64. Если выбран файл, ссылка игнорируется. В лаунчере предпросмотр доступен только для загруженного PNG — ссылка применится после сохранения.</p>
           </div>
 
           <div class="field">
             <label>Тип скина</label>
-            <div class="model-switch" role="radiogroup" aria-label="Тип скина">
+            <div class="model-switch" role="radiogroup" aria-label="Тип скина" @keydown="onModelKeydown">
               <button
+                ref="classicBtn"
                 class="model-btn"
                 :class="{ active: model === 'classic' }"
                 type="button"
                 role="radio"
-                :aria-checked="model === 'classic'"
+                :aria-checked="model === 'classic' ? 'true' : 'false'"
+                :tabindex="model === 'classic' ? 0 : -1"
                 :disabled="state.profileSaving"
-                @click="model = 'classic'"
+                @click="setModel('classic')"
               >
                 <span class="model-ico wide" aria-hidden="true" />
                 <span>
@@ -263,13 +288,15 @@ async function save(): Promise<void> {
                 </span>
               </button>
               <button
+                ref="slimBtn"
                 class="model-btn"
                 :class="{ active: model === 'slim' }"
                 type="button"
                 role="radio"
-                :aria-checked="model === 'slim'"
+                :aria-checked="model === 'slim' ? 'true' : 'false'"
+                :tabindex="model === 'slim' ? 0 : -1"
                 :disabled="state.profileSaving"
-                @click="model = 'slim'"
+                @click="setModel('slim')"
               >
                 <span class="model-ico slim" aria-hidden="true" />
                 <span>

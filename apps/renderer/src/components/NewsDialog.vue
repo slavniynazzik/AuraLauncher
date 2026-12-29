@@ -12,10 +12,36 @@ const open = computed({
     if (!value) closeNews();
   },
 });
+
+// Vuetify only redirects focus that enters the dialog; Tab from the last
+// control still lands on <body> before the next focusin. Cycle explicitly.
+function onDialogKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Tab') return;
+  const dialog = document.querySelector<HTMLElement>('.v-dialog__content--active .v-dialog');
+  if (!dialog) return;
+  const focusables = Array.from(
+    dialog.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => el.getClientRects().length > 0);
+  if (!focusables.length) return;
+  const first = focusables[0]!;
+  const last = focusables[focusables.length - 1]!;
+  const active = document.activeElement;
+  if (event.shiftKey) {
+    if (active === first || active === dialog || !dialog.contains(active)) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (active === last || active === dialog || !dialog.contains(active)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 </script>
 
 <template>
-  <v-dialog v-model="open" max-width="680" overlay-opacity="0.74" content-class="aura-dialog" :retain-focus="false">
+  <v-dialog v-model="open" max-width="680" overlay-opacity="0.74" content-class="aura-dialog" @keydown="onDialogKeydown">
     <article v-if="item" class="dialog">
       <header class="dialog-head" :style="{ background: `linear-gradient(135deg, ${item.accent[0]}, ${item.accent[1]})` }">
         <div class="watermark">
@@ -174,7 +200,7 @@ const open = computed({
   box-shadow: 0 12px 22px -10px rgba(240, 85, 92, 0.8);
   transition: transform 0.2s var(--ease), filter 0.2s ease;
 }
-.done-btn:hover {
+.done-btn:hover:not(:disabled) {
   transform: translateY(-1px);
   filter: brightness(1.06);
 }

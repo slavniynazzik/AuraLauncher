@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import AuraIcon from './AuraIcon.vue';
 import { refreshServer, setPage, state } from '../app/store';
+
+const searchInput = ref<HTMLInputElement | null>(null);
 
 const greeting = computed(() => {
   const hour = new Date().getHours();
@@ -22,6 +24,12 @@ const query = computed({
 
 function applySearch(): void {
   state.page = 'news';
+}
+
+function clearSearch(): void {
+  state.searchQuery = '';
+  // The clear button unmounts after clearing, so keep focus in the search field.
+  void nextTick(() => searchInput.value?.focus());
 }
 
 function openNews(): void {
@@ -70,8 +78,8 @@ function onTopbarMouseDown(event: MouseEvent): void {
     <div class="top-actions">
       <label class="search">
         <AuraIcon name="search" :size="16" />
-        <input v-model="query" type="text" placeholder="Поиск по новостям…" aria-label="Поиск по новостям" @keyup.enter="applySearch" />
-        <button v-if="query" type="button" class="search-clear" aria-label="Очистить поиск" @click="state.searchQuery = ''">
+        <input ref="searchInput" v-model="query" type="text" placeholder="Поиск по новостям…" aria-label="Поиск по новостям" @keyup.enter="applySearch" />
+        <button v-if="query" type="button" class="search-clear" aria-label="Очистить поиск" @click="clearSearch">
           <AuraIcon name="close" :size="12" />
         </button>
       </label>
@@ -182,15 +190,21 @@ function onTopbarMouseDown(event: MouseEvent): void {
   color: var(--faint);
 }
 .search-clear {
+  flex: none;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 28px;
+  height: 28px;
+  margin-right: -8px;
   border: 0;
   border-radius: 50%;
   background: rgba(255, 232, 226, 0.12);
   color: var(--text);
   cursor: pointer;
+  transition: background 0.2s ease;
+}
+.search-clear:hover {
+  background: rgba(255, 232, 226, 0.2);
 }
 .badge {
   position: absolute;

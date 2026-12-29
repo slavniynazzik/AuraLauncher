@@ -358,11 +358,12 @@ function hueFor(name: string): number {
             </div>
 
             <div class="field">
-              <label for="file-category">Категория</label>
-              <div class="segmented">
+              <span id="file-category-label" class="field-label">Категория</span>
+              <div class="segmented" role="group" aria-labelledby="file-category-label">
                 <button
                   type="button"
                   :class="{ active: fileForm.category === 'mods' }"
+                  :aria-pressed="fileForm.category === 'mods' ? 'true' : 'false'"
                   :disabled="state.adminFilesBusy"
                   @click="fileForm.category = 'mods'"
                 >
@@ -371,6 +372,7 @@ function hueFor(name: string): number {
                 <button
                   type="button"
                   :class="{ active: fileForm.category === 'resourcepacks' }"
+                  :aria-pressed="fileForm.category === 'resourcepacks' ? 'true' : 'false'"
                   :disabled="state.adminFilesBusy"
                   @click="fileForm.category = 'resourcepacks'"
                 >
@@ -397,11 +399,12 @@ function hueFor(name: string): number {
             </div>
 
             <div class="field">
-              <label>Источник</label>
-              <div class="segmented">
+              <span id="file-source-label" class="field-label">Источник</span>
+              <div class="segmented" role="group" aria-labelledby="file-source-label">
                 <button
                   type="button"
                   :class="{ active: fileForm.source === 'url' }"
+                  :aria-pressed="fileForm.source === 'url' ? 'true' : 'false'"
                   :disabled="state.adminFilesBusy"
                   @click="fileForm.source = 'url'"
                 >
@@ -410,6 +413,7 @@ function hueFor(name: string): number {
                 <button
                   type="button"
                   :class="{ active: fileForm.source === 'upload' }"
+                  :aria-pressed="fileForm.source === 'upload' ? 'true' : 'false'"
                   :disabled="state.adminFilesBusy"
                   @click="fileForm.source = 'upload'"
                 >
@@ -434,7 +438,7 @@ function hueFor(name: string): number {
             </div>
 
             <div v-else class="field">
-              <label>Файл с компьютера</label>
+              <span class="field-label">Файл с компьютера</span>
               <input
                 ref="fileInput"
                 class="file-hidden"
@@ -640,9 +644,21 @@ function hueFor(name: string): number {
         <section class="card">
           <div class="wl-top">
             <div class="wl-status">
-              <span class="source-chip" :class="{ offline: state.adminWhitelist && !state.adminWhitelist.enabled }">
+              <span
+                class="source-chip"
+                :class="{
+                  offline: state.adminWhitelist && !state.adminWhitelist.enabled,
+                  pending: !state.adminWhitelist,
+                }"
+              >
                 <span class="live-dot" />
-                {{ state.adminWhitelist && state.adminWhitelist.enabled ? 'Whitelist включён' : 'Whitelist выключен' }}
+                {{
+                  !state.adminWhitelist
+                    ? 'Whitelist загружается…'
+                    : state.adminWhitelist.enabled
+                      ? 'Whitelist включён'
+                      : 'Whitelist выключен'
+                }}
               </span>
               <span class="source-hint">Игроков в списке: {{ whitelistEntries.length }}</span>
             </div>
@@ -655,6 +671,7 @@ function hueFor(name: string): number {
                 spellcheck="false"
                 autocomplete="off"
                 placeholder="Ник игрока (3–16 символов)"
+                aria-label="Ник игрока для whitelist"
                 :disabled="state.adminWhitelistBusy"
               />
               <button class="primary-btn small" type="submit" :disabled="state.adminWhitelistBusy">
@@ -686,6 +703,7 @@ function hueFor(name: string): number {
                 type="button"
                 :disabled="state.adminWhitelistBusy"
                 :title="`Убрать ${entry.name} из whitelist`"
+                :aria-label="`Убрать ${entry.name} из whitelist`"
                 @click="removeAdminWhitelistEntry(entry.name)"
               >
                 <AuraIcon name="close" :size="13" />
@@ -921,7 +939,8 @@ function hueFor(name: string): number {
   gap: 7px;
   min-width: 0;
 }
-.field label {
+.field label,
+.field .field-label {
   font-size: 12px;
   font-weight: 700;
   color: var(--text);
@@ -1293,6 +1312,15 @@ function hueFor(name: string): number {
 .source-chip.offline .live-dot {
   background: var(--danger);
   box-shadow: 0 0 0 3px rgba(255, 107, 107, 0.18);
+}
+.source-chip.pending {
+  background: rgba(255, 233, 226, 0.08);
+  border-color: var(--stroke-strong);
+  color: var(--muted);
+}
+.source-chip.pending .live-dot {
+  background: var(--muted);
+  box-shadow: none;
 }
 .source-hint {
   font-size: 11.5px;

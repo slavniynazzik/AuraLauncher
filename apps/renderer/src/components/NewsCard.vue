@@ -20,9 +20,11 @@ defineEmits<{ (e: 'open', item: NewsItem): void }>();
     role="button"
     tabindex="0"
     :aria-label="`Открыть новость: ${item.title}`"
+    :data-news-id="item.id"
     :style="{ background: `linear-gradient(150deg, ${item.accent[0]} 0%, ${item.accent[1]} 100%)` }"
     @click="$emit('open', item)"
-    @keydown.enter="$emit('open', item)"
+    @keydown.enter.prevent="$emit('open', item)"
+    @keydown.space.prevent="$emit('open', item)"
   >
     <div class="pattern" />
     <div class="watermark">

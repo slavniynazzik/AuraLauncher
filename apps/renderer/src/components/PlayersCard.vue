@@ -22,7 +22,7 @@ const onlineLabel = computed(() => {
 
 <template>
   <section class="players-card">
-    <div v-if="players.length" class="list">
+    <div v-if="players.length" id="players-list" class="list">
       <div v-for="player in visible" :key="player.name" class="row">
         <Avatar :name="player.name" :hue="player.hue" :size="38" />
         <div class="who">
@@ -37,7 +37,14 @@ const onlineLabel = computed(() => {
     </div>
     <div v-else class="empty">Список игроков появится, когда сервер будет на связи.</div>
 
-    <button v-if="players.length > 5" class="more" type="button" @click="expanded = !expanded">
+    <button
+      v-if="players.length > 5"
+      class="more"
+      type="button"
+      aria-controls="players-list"
+      :aria-expanded="expanded ? 'true' : 'false'"
+      @click="expanded = !expanded"
+    >
       {{ expanded ? 'Свернуть' : `Показать всех (${onlineLabel})` }}
     </button>
   </section>
