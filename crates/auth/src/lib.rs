@@ -305,7 +305,7 @@ impl BackendApi for HttpBackendApi {
 
     async fn get_client_manifest(&self, access_token: &str) -> Result<ClientManifest, BackendError> {
         parse_typed(
-            self.request(Method::GET, "/v1/client/manifest", None, Some(access_token))
+            self.request(Method::GET, "/v1/client/manifest?catalog=1", None, Some(access_token))
                 .await?,
         )
     }
@@ -764,7 +764,7 @@ mod tests {
     async fn sends_bearer_token_for_scoped_calls_and_logout_is_best_effort() {
         let handler: Handler = Arc::new(|record| match record.url.as_str() {
             "/v1/auth/logout" => (204, String::new()),
-            "/v1/client/manifest" => (
+            "/v1/client/manifest?catalog=1" => (
                 200,
                 auth_response(json!({ "version": "1.21.11", "files": [] })),
             ),

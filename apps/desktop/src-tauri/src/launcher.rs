@@ -78,8 +78,8 @@ struct AppliedManifest {
     files: Vec<String>,
 }
 
-fn pack_path(root: &Path, path: &str) -> Result<PathBuf, String> {
-    if !is_valid_client_file_path(path) {
+pub(crate) fn pack_path(root: &Path, path: &str) -> Result<PathBuf, String> {
+    if !crate::pack::valid(path) {
         return Err(format!("Недопустимый путь сборки: {path}"));
     }
     let dest = resolve_inside(root, path)?;
@@ -155,7 +155,7 @@ fn pack_tasks(
 fn stale_client_files(previous: &[String], current: &[String]) -> Vec<String> {
     previous
         .iter()
-        .filter(|old| is_valid_client_file_path(old))
+        .filter(|old| is_valid_client_file_path(old) || old.starts_with("shaderpacks/") && crate::pack::valid(old))
         .filter(|old| !current.iter().any(|path| path.eq_ignore_ascii_case(old)))
         .cloned()
         .collect()
@@ -193,6 +193,7 @@ struct LauncherInner {
  * downloads, native extraction, authlib-injector and the game process lifecycle.
  */
 pub struct LauncherService {
+    pub(crate) pack_lock: tokio::sync::Mutex<()>,
     state: Arc<AppState>,
     inner: Mutex<LauncherInner>,
     stop_requested: AtomicBool,
@@ -205,6 +206,7 @@ impl LauncherService {
     pub fn new(state: Arc<AppState>) -> Arc<Self> {
         Arc::new(Self {
             state,
+            pack_lock: tokio::sync::Mutex::new(()),
             inner: Mutex::new(LauncherInner {
                 launch: LaunchState::default(),
                 logs: Vec::new(),
@@ -285,6 +287,7 @@ impl LauncherService {
     }
 
     pub async fn start(self: &Arc<Self>, files_only: bool) -> Result<(), String> {
+        let _pack = self.pack_lock.try_lock().map_err(|_| "Дождитесь изменения сборки".to_string())?;
         {
             let mut inner = self
                 .inner
@@ -954,6 +957,10 @@ impl LauncherService {
         token: &CancellationToken,
     ) -> Result<(), Failure> {
         let paths = &self.state.paths;
+        let choices=crate::pack::choices(paths).await.map_err(Failure::Message)?;
+        let mut selected=manifest.clone();
+        selected.files.retain(|f| !f.optional || choices.contains(&f.path));
+        let manifest=&selected;
         let tasks = pack_tasks(&paths.instance_dir, manifest).map_err(Failure::Message)?;
         let total = tasks.len() as u64;
         let mut downloaded = 0;
@@ -968,6 +975,10 @@ impl LauncherService {
                     total,
                 });
             });
+            if file.path.starts_with("config/") && task.dest.exists() {
+                self.log(LogStream::System,&format!("Личные настройки сохранены · {}", file.path));
+                continue;
+            }
             let changed = aura_downloader::download_file(
                 task,
                 &aura_downloader::DownloadOptions {
@@ -1224,6 +1235,7 @@ mod tests {
             }
         });
         let file = |path: &str| aura_shared::ClientFile {
+            optional:false,
             path: path.into(),
             url: url.clone(),
             size: 3,

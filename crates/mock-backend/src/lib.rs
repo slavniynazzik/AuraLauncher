@@ -793,6 +793,7 @@ impl DemoBackend {
             .files
             .iter()
             .map(|stored| ClientFile {
+                optional: false,
                 path: stored.path.clone(),
                 url: format!(
                     "{}/demo-files/{}",

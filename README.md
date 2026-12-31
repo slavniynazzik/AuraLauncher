@@ -8,7 +8,7 @@
 
 **AuraLauncher** — лаунчер сервера AuraCraft для Windows x64. Он готовит Minecraft 26.3 с Fabric, загружает моды и ресурспаки и добавляет AuraCraft в список серверов. На главной видны новости, онлайн и игровая статистика.
 
-**[Установщик Windows x64](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.7.0/AuraLauncher_1.7.0_x64-setup.exe)** · [Portable ZIP](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.7.0/AuraLauncher-1.7.0-x64-portable.zip) · [Релиз 1.7.0](https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.7.0) · [История изменений](CHANGELOG.md)
+**[Установщик Windows x64](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.8.0/AuraLauncher_1.8.0_x64-setup.exe)** · [Portable ZIP](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.8.0/AuraLauncher-1.8.0-x64-portable.zip) · [Релиз 1.8.0](https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.8.0) · [История изменений](CHANGELOG.md)
 
 ## Установка
 
@@ -17,6 +17,14 @@
 3. Нажмите **Играть**. Лаунчер проверит файлы сборки, при необходимости загрузит Java 25 и подключится к AuraCraft.
 
 Если после перезапуска сервера появилась форма входа, используйте прежние ник и пароль. Новый код не нужен. При недоступности API проверьте состояние сервера у администратора. Журнал запуска находится в разделе загрузок.
+
+## Моя сборка · 1.8.0
+
+В боковой панели нажмите на куб. Во вкладке «Мои файлы» можно включить необязательные компоненты, добавить свои JAR или ZIP до 64 МиБ, временно отключить файл или убрать его в папку `.aura-removed` экземпляра. Выбор сохраняется на этом компьютере. Обязательные серверные файлы заблокированы от изменений в меню.
+
+Во вкладке Modrinth доступны поиск, категории, сортировка и установка модов Fabric для версии сервера. Нажмите на карточку, чтобы открыть описание, сведения о проекте и галерею, если автор добавил скриншоты. Кнопка «Перевести на русский» отправляет текст описания и подписи галереи в Google Переводчик. Перевод сохраняется до выхода со страницы. Для возврата нажмите «Показать оригинал». Кнопка «К каталогу» возвращает к результатам поиска. Перед установкой проверьте автора, версию и обязательные зависимости. Загрузка идёт с CDN Modrinth с проверкой SHA-512. Совместимость с остальными модами не гарантирована. Не устанавливайте моды из источников, которым не доверяете.
+
+Для серверной папки AuraClient нужен AuraBridge 1.8.0. [Структура папок](server-plugin/README.md).
 
 ## Моды и обновления
 
@@ -37,19 +45,27 @@
 
 ## Сервер AuraBridge
 
-Игрокам нужен только лаунчер. Для работы админки требуется [AuraBridge 1.6.0](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.7.0/AuraBridge-1.6.0.jar) на Paper 26.3 с Java 25. Требуется установленный PAL 0.1.3. [Инструкция для администратора](server-plugin/README.md) описывает HTTPS, регистрацию и интеграцию с PAL 0.1.3.
+Игрокам нужен только лаунчер. Для работы админки требуется [AuraBridge 1.8.0](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.8.0/AuraBridge-1.8.0.jar) на Paper 26.3 с Java 25. Требуется установленный PAL 0.1.3. [Инструкция для администратора](server-plugin/README.md) описывает HTTPS, регистрацию и интеграцию с PAL 0.1.3.
 
 Лаунчер поставляется с публичным сертификатом AuraCraft. Для своего сервера замените адреса и сертификат при сборке. Закрытый ключ и пароль должны оставаться на сервере.
 
 ## Интерфейс
 
-Скриншоты предыдущей версии показывают общий вид приложения.
+### Главная и запуск AuraCraft
 
-| Главная | Профиль игрока |
-| --- | --- |
-| ![Главная](docs/screenshots/home.jpg) | ![Профиль игрока](docs/screenshots/profile.jpg) |
-| **Админ-панель** | **Настройки** |
-| ![Админ-панель](docs/screenshots/admin.jpg) | ![Настройки](docs/screenshots/settings.jpg) |
+![Запуск AuraCraft](docs/screenshots/home.jpg)
+
+### Каталог Modrinth
+
+![Моды Fabric с поиском и фильтрами](docs/screenshots/catalog.jpg)
+
+### Страница мода с переводом и галереей
+
+![Iris Shaders на русском языке](docs/screenshots/project.jpg)
+
+### Управление файлами сборки
+
+![Серверные и личные файлы](docs/screenshots/files.jpg)
 
 ## Стек
 
@@ -81,7 +97,7 @@ pnpm test           # Vitest: zod-схемы и адаптер AuraBridge
 cargo test --workspace   # Rust-тесты (крейты + ядро лаунчера)
 ```
 
-`pnpm build` / `pnpm package` кладут установщик в `target/x86_64-pc-windows-msvc/release/bundle/nsis/AuraLauncher_1.7.0_x64-setup.exe` (при сборке через портативный `cargo-xwin`; при нативном тулчейне — `target/release/bundle/nsis/`).
+`pnpm build` / `pnpm package` кладут установщик в `target/x86_64-pc-windows-msvc/release/bundle/nsis/AuraLauncher_1.8.0_x64-setup.exe` (при сборке через портативный `cargo-xwin`; при нативном тулчейне — `target/release/bundle/nsis/`).
 
 Если `cargo-xwin` используется в окружении без MSVC, тесты собираются командой `cargo xwin test --workspace --no-run --target x86_64-pc-windows-msvc`; готовые test-exe из `target/x86_64-pc-windows-msvc/debug/` запускаются напрямую (запуск через wine-раннер cargo-xwin на Windows не работает).
 

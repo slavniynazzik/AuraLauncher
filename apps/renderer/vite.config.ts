@@ -3,8 +3,8 @@ import { defineConfig, type Plugin } from 'vite';
 import vue from '@vitejs/plugin-vue2';
 
 /**
- * Injects a strict Content-Security-Policy. The renderer never talks to the
- * network directly: all network I/O lives in the Rust core, and Tauri IPC uses
+ * Injects a strict Content-Security-Policy. The WebView fetches project icons, screenshots and requested translations. Other
+ * API traffic lives in the Rust core, and Tauri IPC uses
  * only the local IPC protocol (`ipc:` / `http://ipc.localhost` on Windows).
  * Keep in sync with `app.security.csp` / `devCsp` in `tauri.conf.json`.
  */
@@ -18,11 +18,11 @@ function cspPlugin(): Plugin {
         "default-src 'self'",
         dev ? "script-src 'self' 'unsafe-inline'" : "script-src 'self'",
         "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' data:",
+        "img-src 'self' data: https://cdn.modrinth.com",
         "font-src 'self' data:",
         dev
-          ? `connect-src 'self' ${ipc} ws://localhost:5173 http://localhost:5173`
-          : `connect-src 'self' ${ipc}`,
+          ? `connect-src 'self' https://translate.googleapis.com/translate_a/single ${ipc} ws://localhost:5173 http://localhost:5173`
+          : `connect-src 'self' https://translate.googleapis.com/translate_a/single ${ipc}`,
         "object-src 'none'",
         "base-uri 'none'",
         "form-action 'none'",

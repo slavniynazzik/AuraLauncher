@@ -39,7 +39,15 @@ public final class Bridge extends JavaPlugin {
             };
             api.diagnostic=getLogger()::info;
             api.identity=new PalIdentity(this);
+            api.clientFolder=new ClientFolder(getDataFolder().toPath().toAbsolutePath().normalize().getParent().getParent().resolve("AuraClient"));
             api.start(24388);
+            var scanning=new java.util.concurrent.atomic.AtomicBoolean();
+            Bukkit.getScheduler().runTaskTimerAsynchronously(this,()->{
+                if(!scanning.compareAndSet(false,true))return;
+                try { api.clientFolder.init(api); }
+                catch(Exception e){ getLogger().warning("AuraClient: "+e.getClass().getSimpleName()+" "+e.getMessage()); }
+                finally{scanning.set(false);}
+            },1,300);
             if(Bukkit.getPluginManager().isPluginEnabled("PAL")) {
                 Bukkit.getPluginManager().registerEvents(new PalLogin(this,api),this);
                 Bukkit.getScheduler().runTaskLater(this,()->getLogger().info(

@@ -247,6 +247,27 @@ public class Smoke {
         legacy.stop();
         System.out.println("PASS existing PAL password takes priority, profile preserved, no fallback after linking");
         later.stop();
+        var pack=new ClientFolder(root.resolve("AuraClient"));
+        pack.init(later);
+        Path required=root.resolve("AuraClient/required/mods/Base.jar");
+        Files.write(required,buf.toByteArray());
+        Files.write(root.resolve("AuraClient/optional/resourcepacks/Ruby.zip"),buf.toByteArray());
+        Files.write(root.resolve("AuraClient/shaderpacks/Light.zip"),buf.toByteArray());
+        Files.writeString(root.resolve("AuraClient/config/demo.json"),"{}");
+        Files.writeString(root.resolve("AuraClient/config/server.pass"),"ignored");
+        pack.scan();
+        if(pack.manifest(true).getAsJsonArray("files").size()!=4 ||
+            pack.manifest(false).getAsJsonArray("files").size()!=1 || pack.published(id)==null)throw new AssertionError();
+        Files.write(root.resolve("AuraClient/optional/mods/base.jar"),buf.toByteArray());
+        try {pack.scan();throw new AssertionError();}catch(IllegalArgumentException expected){}
+        Files.delete(root.resolve("AuraClient/optional/mods/base.jar"));
+        Files.delete(required);
+        pack.scan();
+        if(pack.manifest(false).getAsJsonArray("files").size()!=0)throw new AssertionError();
+        pack.change("mods/Upload.jar",buf.toByteArray());
+        if(!Files.exists(root.resolve("AuraClient/required/mods/Upload.jar")))throw new AssertionError();
+        pack.change("mods/Upload.jar",null);
+        System.out.println("PASS AuraClient scan, required/optional, legacy mode, duplicates, admin upload and removal");
         System.out.println("PASS registration, replay rejection, persistence, invalid password, refresh, ACL, logout");
     }
 }

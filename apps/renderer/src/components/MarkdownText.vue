@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { renderMarkdown } from '../app/markdown';
-defineProps<{source: string}>();
+defineProps<{source: string;translations?:Map<string,string>}>();
 </script>
-<template><div class="aura-markdown" v-html="renderMarkdown(source)" /></template>
+<template><div class="aura-markdown" v-html="renderMarkdown(source, translations)" /></template>
 <style>
 .aura-markdown {font-size:14px;line-height:1.75;overflow-wrap:anywhere;user-select:text;overflow:auto}
 .aura-markdown > * {margin:0 0 .85em}

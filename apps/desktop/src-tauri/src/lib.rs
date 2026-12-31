@@ -4,6 +4,7 @@ pub mod channels;
 pub mod launcher;
 mod pal;
 mod updates;
+mod pack;
 mod servers;
 pub mod paths;
 pub mod session_store;
@@ -116,6 +117,8 @@ pub fn run() {
             app::launch_play,
             app::sync_client_files,
             updates::update_status,
+            pack::pack_action,
+            pack::modrinth,
             app::launch_stop,
             app::launch_logs,
             app::window_minimize,

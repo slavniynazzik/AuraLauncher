@@ -147,7 +147,7 @@ onMounted(scrollToBottom);
     <div class="sync-cards">
       <section class="info-card">
         <h3>Моды и ресурспаки</h3>
-        <p>Проверяются перед каждой игрой. Можно скачать изменения отдельно от запуска.</p>
+        <p>Проверяются перед каждой игрой. <button type="button" style="color:var(--accent-2);font-weight:800" @click="setPage('pack')">Моя сборка и Modrinth →</button></p>
         <button class="sync-btn" type="button" :disabled="active || guestLocked" @click="syncPack">
           <AuraIcon name="download" :size="16" /> Обновить сборку
         </button>

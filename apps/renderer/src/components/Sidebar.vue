@@ -7,6 +7,7 @@ import { isAdmin, isBusy, logout, setPage, state, type PageId } from '../app/sto
 const baseItems: Array<{ id: PageId; icon: string; label: string }> = [
   { id: 'home', icon: 'home', label: 'Главная' },
   { id: 'news', icon: 'news', label: 'Новости' },
+  { id: 'pack', icon: 'cube', label: 'Моя сборка · Modrinth' },
   { id: 'downloads', icon: 'download', label: 'Загрузки и лог' },
   { id: 'profile', icon: 'user', label: 'Личный кабинет' },
   { id: 'settings', icon: 'settings', label: 'Настройки' },

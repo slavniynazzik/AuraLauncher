@@ -16,6 +16,7 @@ final class Api {
     static final Gson JSON = new Gson();
     static final SecureRandom RNG = new SecureRandom();
     final Path dir;
+    ClientFolder clientFolder;
     final Map<String, Invite> invites = new HashMap<>();
     final Map<String, Session> sessions = new ConcurrentHashMap<>();
     record Ticket(String access,String name,String uuid,InetAddress address,long expires) {}
@@ -290,7 +291,7 @@ final class Api {
         if(!a.uuid.equals(allowed.get(a.name))) throw new SecurityException();
         switch(route) {
             case "POST /v1/auth/logout": sessions.remove(token); return Map.of();
-            case "GET /v1/client/manifest": return data("manifest.json","{\"version\":\"26.3\",\"files\":[]}");
+            case "GET /v1/client/manifest": return clientFolder!=null ? clientFolder.manifest("1".equals(field(body,"catalog"))) : data("manifest.json","{\"version\":\"26.3\",\"files\":[]}");
             case "PATCH /v1/profile":
                 String skin=body.has("skinUrl")?field(body,"skinUrl"):a.skinUrl;
                 String model=body.has("skinModel")?field(body,"skinModel"):a.skinModel;
@@ -307,7 +308,7 @@ final class Api {
             case "DELETE /v1/admin/client-files" -> changeFile(body,true);
             case "GET /v1/admin/server-stats" -> stats;
             case "GET /v1/admin/whitelist" -> whitelist;
-            case "GET /v1/admin/client-files" -> data("manifest.json","{\"version\":\"26.3\",\"files\":[]}");
+            case "GET /v1/admin/client-files" -> clientFolder!=null ? clientFolder.manifest(false) : data("manifest.json","{\"version\":\"26.3\",\"files\":[]}");
             default -> throw new UnsupportedOperationException();
         };
     }
@@ -378,6 +379,7 @@ final class Api {
         if(name.startsWith(".") || name.endsWith(".jar")!=path.startsWith("mods/") ||
            name.matches("(con|prn|aux|nul|com[1-9]|lpt[1-9])\\..*") || name.substring(0,name.length()-4).matches(".*[ .]"))
             throw new IllegalArgumentException();
+        if(clientFolder!=null) return clientFolder.change(path,delete?null:Base64.getDecoder().decode(field(input,"contentBase64")));
         var manifest=((JsonElement)data("manifest.json","{\"version\":\"26.3\",\"files\":[]}")).getAsJsonObject();
         var files=manifest.getAsJsonArray("files");
         for(int i=files.size()-1;i>=0;i--) {
@@ -409,6 +411,7 @@ final class Api {
     }
     synchronized Path published(String hash) throws Exception {
         if(!hash.matches("[a-f0-9]{64}")) return null;
+        if(clientFolder!=null)return clientFolder.published(hash);
         var manifest=(JsonElement)data("manifest.json","{\"files\":[]}");
         for(var f:manifest.getAsJsonObject().getAsJsonArray("files"))
             if((FILE_BASE+hash).equals(field(f.getAsJsonObject(),"url"))) return dir.resolve("files").resolve(hash);
@@ -444,6 +447,7 @@ final class Api {
                 byte[] raw=x.getRequestBody().readNBytes(max+1);
                 if(raw.length>max) throw new IllegalArgumentException();
                 var body=raw.length==0?new JsonObject():JsonParser.parseString(new String(raw,UTF_8)).getAsJsonObject();
+                if(route.equals("GET /v1/client/manifest") && "catalog=1".equals(x.getRequestURI().getRawQuery()))body.addProperty("catalog","1");
                 if(route.equals("DELETE /v1/admin/client-files")) {
                     String query=x.getRequestURI().getRawQuery();
                     if(query==null || !query.startsWith("path=")) throw new IllegalArgumentException();
