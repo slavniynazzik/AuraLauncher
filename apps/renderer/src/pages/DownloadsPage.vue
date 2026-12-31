@@ -1,7 +1,27 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue';
 import AuraIcon from '../components/AuraIcon.vue';
-import { isBusy, play, setPage, state, stopGame } from '../app/store';
+import { invoke } from '@tauri-apps/api/core';
+import { cleanError, showToast, isBusy, play, setPage, state, stopGame } from '../app/store';
+
+const updater = ref('');
+let timer: ReturnType<typeof setTimeout> | undefined;
+let closed = false;
+async function checkUpdates(refresh = false) {
+  clearTimeout(timer);
+  try {
+    updater.value = await invoke<string>('update_status', { refresh });
+    if (!closed && updater.value === 'Проверка GitHub…') {
+      timer = setTimeout(() => checkUpdates(), 1500);
+    }
+  } catch (e) { updater.value = cleanError(e); }
+}
+async function syncPack() {
+  try { await invoke('sync_client_files'); }
+  catch (e) { showToast(cleanError(e), 'error'); }
+}
+onMounted(() => checkUpdates());
+onBeforeUnmount(() => { closed = true; clearTimeout(timer); });
 
 const logEl = ref<HTMLElement | null>(null);
 
@@ -59,6 +79,7 @@ const statusSubtitle = computed(() => {
 
 const steps = [
   'Проверяем сессию и данные сервера',
+  'Сверяем моды и ресурспаки с манифестом сервера',
   'Находим или скачиваем Java (Temurin JRE)',
   'Сверяем библиотеки, Fabric Loader, ассеты и клиент по SHA-1',
   'Подключаем authlib-injector, если настроен API',
@@ -123,6 +144,23 @@ onMounted(scrollToBottom);
       </div>
     </section>
 
+    <div class="sync-cards">
+      <section class="info-card">
+        <h3>Моды и ресурспаки</h3>
+        <p>Проверяются перед каждой игрой. Можно скачать изменения отдельно от запуска.</p>
+        <button class="sync-btn" type="button" :disabled="active || guestLocked" @click="syncPack">
+          <AuraIcon name="download" :size="16" /> Обновить сборку
+        </button>
+      </section>
+      <section class="info-card">
+        <h3>AuraLauncher · {{ state.appVersion }}</h3>
+        <p>{{ updater || 'Проверка GitHub…' }}</p>
+        <button class="sync-btn" type="button" :disabled="updater === 'Проверка GitHub…'" @click="checkUpdates(true)">
+          <AuraIcon name="refresh" :size="16" /> Проверить обновления
+        </button>
+      </section>
+    </div>
+
     <div class="grid">
       <section class="log-card">
         <header class="card-head">
@@ -182,6 +220,13 @@ onMounted(scrollToBottom);
 </template>
 
 <style scoped>
+.sync-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; }
+.sync-cards p { font-size:13px; color:var(--muted); line-height:1.55; }
+.sync-btn { margin-top:auto; display:flex; gap:8px; align-items:center; justify-content:center;
+  padding:11px; border-radius:14px; border:1px solid var(--stroke); color:var(--accent-2);
+  background:rgba(255,170,140,.08); font-size:13px; font-weight:750; cursor:pointer; }
+.sync-btn:hover:not(:disabled) { background:rgba(255,170,140,.16); }
+.sync-btn:disabled { cursor:default; opacity:.5; }
 .downloads-page {
   display: flex;
   flex-direction: column;

@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const APP_NAME = 'AuraLauncher';
 /** Kept in sync with the root package.json; used for UI and the launcher_version JVM property. */
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.7.0';
 export const DEFAULT_SERVER_VERSION = '26.3';
 export const DEFAULT_JAVA_MAJOR = 25;
 export const MIN_MEMORY_MB = 1024;
@@ -380,6 +380,7 @@ export interface AuraBridge {
   register(input: RegisterInput): Promise<Profile>;
   logout(): Promise<void>;
   refreshSession(): Promise<Profile | null>;
+  changePassword(password: string, next: string): Promise<void>;
   updateProfile(patch: ProfilePatch): Promise<Profile>;
   refreshServer(): Promise<{ server: ServerInfo | null; news: NewsItem[] }>;
   play(): Promise<void>;

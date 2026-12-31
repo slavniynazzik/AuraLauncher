@@ -11,6 +11,11 @@ public final class Bridge extends JavaPlugin {
         api=new Api(getDataFolder().toPath());
         try {
             snapshot();
+            api.playerAction=(token,request)->{
+                var task=Bukkit.getScheduler().callSyncMethod(this,()->playerAction(token,request));
+                try {return task.get(8,java.util.concurrent.TimeUnit.SECONDS);}
+                finally {task.cancel(false);}
+            };
             api.changeWhitelist=(token,name,add)->{
                 var task=Bukkit.getScheduler().callSyncMethod(this,()->{
                     snapshot();
@@ -25,15 +30,15 @@ public final class Bridge extends JavaPlugin {
                     snapshot();
                     if(api.allowed.containsKey(target)!=add) throw new Api.Conflict("Paper не подтвердил изменение белого списка");
                     if(!add) {
-                        api.sessions.values().removeIf(s->s.name().equals(target));
-                        api.tickets.values().removeIf(t->t.name().equals(target));
-                        synchronized(api){ api.invites.remove(target); }
+                        api.revoke(target);
                     }
                     return api.whitelist;
                 });
                 try {return task.get(8,java.util.concurrent.TimeUnit.SECONDS);}
                 finally {task.cancel(false);}
             };
+            api.diagnostic=getLogger()::info;
+            api.identity=new PalIdentity(this);
             api.start(24388);
             if(Bukkit.getPluginManager().isPluginEnabled("PAL")) {
                 Bukkit.getPluginManager().registerEvents(new PalLogin(this,api),this);
@@ -53,6 +58,58 @@ public final class Bridge extends JavaPlugin {
         sender.sendMessage(args.length==1?api.invite(args[0]):"aurainvite <ник>");
         return true;
     }
+    private Object playerAction(String token,Api.PlayerRequest request) throws Exception {
+        snapshot();
+        api.requireAdmin(token);
+        String actor=api.sessions.get(token).name();
+        OfflinePlayer target=Bukkit.getWhitelistedPlayers().stream()
+            .filter(p->request.name().equals(p.getName()) && request.uuid().equals(p.getUniqueId().toString()))
+            .findFirst().orElseThrow(()->new Api.Conflict("Обновите белый список"));
+        var bans=Bukkit.getBanList(io.papermc.paper.ban.BanListType.PROFILE);
+        var profile=target.getPlayerProfile();
+        boolean linked=api.linked(request);
+        request.checkTarget(target.isOp(),bans.isBanned(profile),linked);
+        var result=new LinkedHashMap<String,Object>();
+        if(target.isOnline() || target.hasPlayedBefore()) {
+            result.put("minutes",target.getStatistic(Statistic.PLAY_ONE_MINUTE)/1200);
+            result.put("kills",target.getStatistic(Statistic.PLAYER_KILLS));
+            result.put("mobs",target.getStatistic(Statistic.MOB_KILLS));
+            result.put("deaths",target.getStatistic(Statistic.DEATHS));
+        } else for(String stat:List.of("minutes","kills","mobs","deaths")) result.put(stat,0);
+        result.put("firstPlayed",target.getFirstPlayed());
+        result.put("lastSeen",target.getLastSeen());
+        switch(request.action()) {
+            case "ban" -> {
+                Date until=request.expiration(System.currentTimeMillis());
+                bans.addBan(profile,"Блокировка администратора",until,actor);
+                if(!bans.isBanned(profile)) throw new Api.Conflict("Paper не подтвердил бан");
+                api.revoke(request.name());
+                var player=target.getPlayer();
+                if(player!=null) player.kickPlayer("Доступ заблокирован "+(until==null?"бессрочно":"на "+request.minutes()+" мин."));
+            }
+            case "unban" -> {
+                bans.pardon(profile);
+                if(bans.isBanned(profile)) throw new Api.Conflict("Paper не подтвердил снятие бана");
+            }
+            case "grant" -> {
+                api.revoke(request.name());
+                target.setOp(true);
+                snapshot();
+                if(!target.isOp() || !api.admins.contains(request.uuid()))
+                    throw new Api.Conflict("Paper не подтвердил выдачу прав");
+            }
+        }
+        if(!request.action().equals("stats"))
+            getLogger().info(actor+" -> "+request.action()+" "+request.name()+" minutes="+request.minutes());
+        var ban=bans.getBanEntry(profile);
+        result.put("banned",ban!=null);
+        result.put("expires",ban==null || ban.getExpiration()==null?0L:ban.getExpiration().getTime());
+        result.put("online",target.isOnline());
+        result.put("admin",target.isOp());
+        result.put("linked",linked);
+        return result;
+    }
+
     void snapshot() {
         var allowed=new HashMap<String,String>();
         var entries=new ArrayList<Object>();

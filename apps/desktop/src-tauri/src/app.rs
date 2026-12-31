@@ -89,6 +89,17 @@ pub async fn auth_register(state: State<'_, SharedState>, payload: Value) -> Res
 }
 
 #[tauri::command]
+pub async fn auth_password(state: State<'_, SharedState>, password: String, next: String) -> Result<(), String> {
+    let session = state.session().ok_or_else(|| "Требуется авторизация".to_string())?;
+    if next.encode_utf16().count() < 10 || next.encode_utf16().count() > 128 ||
+        next.chars().any(char::is_whitespace) || password == next {
+        return Err("Выберите другой пароль от 10 до 128 символов без пробелов".into());
+    }
+    state.backend().change_password(&session.access_token, &password, &next)
+        .await.map_err(|error| error.message)
+}
+
+#[tauri::command]
 pub async fn profile_update(state: State<'_, SharedState>, payload: Value) -> Result<Profile, String> {
     let patch = validate_profile_patch(&payload)?;
     let session = state
@@ -172,6 +183,15 @@ async fn admin_context(state: &AppState) -> Result<(Session, Arc<dyn BackendApi>
         return Err("Доступ запрещён: требуется роль администратора".to_string());
     }
     Ok((session, state.backend()))
+}
+
+#[tauri::command]
+pub async fn admin_player(state: State<'_, SharedState>, payload: Value) -> Result<Value, String> {
+    let (session, backend) = admin_context(&state).await?;
+    if !matches!(payload["action"].as_str(), Some("stats" | "ban" | "unban" | "grant")) {
+        return Err("Неизвестное действие".into());
+    }
+    backend.admin_player(&session.access_token, &payload).await.map_err(|e| e.message)
 }
 
 #[tauri::command]
@@ -275,6 +295,11 @@ pub async fn admin_whitelist_remove(
 /* ------------------------------------------------------------------ */
 /* Launch                                                              */
 /* ------------------------------------------------------------------ */
+
+#[tauri::command]
+pub async fn sync_client_files(launcher: State<'_, Arc<LauncherService>>) -> Result<(), String> {
+    launcher.start(true).await
+}
 
 #[tauri::command]
 pub async fn launch_play(launcher: State<'_, Arc<LauncherService>>) -> Result<(), String> {

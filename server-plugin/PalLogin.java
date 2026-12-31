@@ -31,8 +31,17 @@ final class PalLogin implements Listener {
         var host=player.getVirtualHost();
         var peer=player.getAddress();
         UUID id=player.getUniqueId();
-        if(host==null || peer==null || !api.consume(host.getHostString(),player.getName(),id.toString(),peer.getAddress())) return;
-        Bukkit.getScheduler().runTaskLater(plugin,()->check(player),15L);
+        if(host==null || peer==null) return;
+        var session=api.claim(host.getHostString(),player.getName(),id.toString(),peer.getAddress());
+        if(session==null) return;
+        Bukkit.getScheduler().runTaskAsynchronously(plugin,()->{
+            try {
+                api.checkVersion(session);
+                Bukkit.getScheduler().runTaskLater(plugin,()->check(player,session),15L);
+            } catch(Exception e) {
+                plugin.getLogger().warning("PAL manual login: credentials changed or unavailable");
+            }
+        });
     }
 
     private boolean current(Player p) {
@@ -40,36 +49,43 @@ final class PalLogin implements Listener {
             && p.getUniqueId().toString().equals(api.allowed.get(p.getName()));
     }
 
-    private void check(Player player) {
+    static CompletionStage<?> secondFactor(PALApi pal,UUID id) throws ReflectiveOperationException {
+        var getter=pal.getClass().getDeclaredMethod("getTwoFactorService");
+        getter.setAccessible(true);
+        Object service=getter.invoke(pal);
+        var lookup=service.getClass().getDeclaredMethod("isEnabled",UUID.class);
+        lookup.setAccessible(true);
+        return (CompletionStage<?>)lookup.invoke(service,id);
+    }
+
+    private void check(Player player,Api.Session session) {
         if(!current(player)) return;
         UUID id=player.getUniqueId();
         PALApi pal=PALApi.instance();
         String name=player.getName();
         if(pal.getSessionService().isAuthenticated(id)) return;
         try {
-            // PAL 0.1.3 exposes no public 2FA query. Missing or changed API means manual login.
-            var getter=pal.getClass().getDeclaredMethod("getTwoFactorService");
-            getter.setAccessible(true);
-            Object service=getter.invoke(pal);
-            var lookup=service.getClass().getDeclaredMethod("isEnabled",UUID.class);
-            lookup.setAccessible(true);
-            var secondFactor=(CompletionStage<?>)lookup.invoke(service,id);
+            var secondFactor=secondFactor(pal,id);
             pal.getAccountService().findById(id).thenCombine(secondFactor,(result,enabled)->{
-                if(!Boolean.FALSE.equals(enabled) || result.isEmpty()) return false;
+                if(!Boolean.FALSE.equals(enabled) || result.isEmpty()) {
+                    plugin.getLogger().info("PAL manual login for "+name+(!Boolean.FALSE.equals(enabled)?" (2FA)":" (no account)"));
+                    return false;
+                }
                 PALAccount account=result.get();
                 return id.equals(account.getUniqueId()) && name.equals(account.getName())
                     && account.getType()==PALAccount.Type.OFFLINE
                     && account.getStatus()==PALAccount.Status.REGISTERED;
             }).thenAccept(ok->{
                 if(ok && plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin,()->{
-                    if(!current(player) || pal.getSessionService().isAuthenticated(id)) return;
+                    if(!api.sessions.containsValue(session) || !current(player) || pal.getSessionService().isAuthenticated(id)) return;
                     var command=palCommand();
-                    if(command==null) return;
+                    if(command==null) {plugin.getLogger().warning("PAL command unavailable");return;}
                     automatic.add(id);
                     command.execute(Bukkit.getConsoleSender(),"pal",new String[]{"force-login",player.getName()});
                     Bukkit.getScheduler().runTaskLater(plugin,()->{
                         if(current(player) && pal.getSessionService().isAuthenticated(id))
                             plugin.getLogger().info("PAL confirmed AuraLauncher login for "+name);
+                        else plugin.getLogger().warning("PAL login not confirmed for "+name);
                     },40L);
                 });
             }).exceptionally(error->{plugin.getLogger().warning("PAL check failed; manual login required");return null;});

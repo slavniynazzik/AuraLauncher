@@ -78,7 +78,7 @@ async fn read_frame(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     Err(invalid())
 }
 
-async fn connect(stream: &mut TcpStream, token: &str) -> io::Result<(TcpStream, bool)> {
+async fn connect(stream: &mut TcpStream, token: &str, log: &impl Fn(&str)) -> io::Result<(TcpStream, bool)> {
     let data = read_frame(stream).await?;
     let mut initial = handshake(&data, HOST)?;
     let login = data.last() == Some(&2);
@@ -87,17 +87,20 @@ async fn connect(stream: &mut TcpStream, token: &str) -> io::Result<(TcpStream, 
     stream.set_nodelay(true)?;
     if login {
         let api = HttpBackendApi::new(API);
-        if let Ok(ticket) = timeout(Duration::from_secs(5), api.game_ticket(token)).await {
-            if let Some(ticket) = ticket {
+        match timeout(Duration::from_secs(5), api.game_ticket(token)).await {
+            Ok(Some(ticket)) => {
                 initial = handshake(&data, &format!("{ticket}.aura.invalid"))?;
+                log("PAL: одноразовый пропуск получен");
             }
+            Ok(None) => log("PAL: пропуск не получен. Проверьте сессию и доступность AuraBridge. Войдите в игре."),
+            Err(_) => log("PAL: сервер не ответил за 5 секунд. Войдите в игре."),
         }
     }
     remote.write_all(&initial).await?;
     Ok((remote, login))
 }
 
-pub async fn start(token: String) -> io::Result<(ServerAddress, Relay)> {
+pub async fn start(token: String, log: impl Fn(&str) + Send + Sync + 'static) -> io::Result<(ServerAddress, Relay)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = ServerAddress {
         host: "127.0.0.1".into(),
@@ -110,7 +113,7 @@ pub async fn start(token: String) -> io::Result<(ServerAddress, Relay)> {
             tokio::time::timeout_at(deadline, listener.accept()).await
         {
             let Ok(Ok((mut remote, login))) =
-                timeout(Duration::from_secs(12), connect(&mut local, &token)).await
+                timeout(Duration::from_secs(12), connect(&mut local, &token, &log)).await
             else {
                 continue;
             };

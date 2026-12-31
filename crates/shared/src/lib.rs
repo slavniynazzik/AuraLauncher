@@ -7,7 +7,7 @@ use serde_json::Value;
 
 pub const APP_NAME: &str = "AuraLauncher";
 /// Kept in sync with the root package.json / Cargo.toml; used for UI and the launcher_version JVM property.
-pub const APP_VERSION: &str = "1.4.0";
+pub const APP_VERSION: &str = "1.7.0";
 pub const DEFAULT_SERVER_VERSION: &str = "26.3";
 pub const DEFAULT_JAVA_MAJOR: u32 = 25;
 pub const MIN_MEMORY_MB: u32 = 1024;
@@ -248,6 +248,9 @@ pub trait BackendApi: Send + Sync {
     async fn register(&self, input: &RegisterInput) -> Result<Session, BackendError>;
     async fn refresh(&self, refresh_token: &str) -> Result<Session, BackendError>;
     async fn logout(&self, access_token: &str) -> Result<(), BackendError>;
+    async fn change_password(&self, _token: &str, _password: &str, _next: &str) -> Result<(), BackendError> {
+        Err(BackendError::new("Смена пароля недоступна", 501))
+    }
     async fn update_profile(
         &self,
         access_token: &str,
@@ -259,6 +262,9 @@ pub trait BackendApi: Send + Sync {
     async fn get_launcher_config(&self) -> Result<LauncherConfig, BackendError>;
 
     /* Admin (all calls require an `admin` session; enforced by the backend too). */
+    async fn admin_player(&self, _token: &str, _input: &Value) -> Result<Value, BackendError> {
+        Err(BackendError::new("Управление игроками доступно только онлайн", 501))
+    }
     async fn admin_invite(&self, _token: &str, _name: &str) -> Result<Value, BackendError> {
         Err(BackendError::new("Требуется онлайн-режим", 501))
     }

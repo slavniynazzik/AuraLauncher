@@ -4,7 +4,7 @@ import type { Settings } from '@aura/shared';
 import AuraIcon from '../components/AuraIcon.vue';
 import Avatar from '../components/Avatar.vue';
 import { formatHours } from '../app/format';
-import { logout, saveSettings, setPage, state } from '../app/store';
+import { cleanError, showToast, logout, saveSettings, setPage, state } from '../app/store';
 
 function fromState(): Settings {
   return { ...state.settings };
@@ -54,6 +54,27 @@ async function save(): Promise<void> {
     minimizeOnLaunch: Boolean(form.minimizeOnLaunch),
   });
   if (ok) Object.assign(form, fromState());
+}
+
+const credentials = reactive({ current: '', next: '', confirm: '', pending: false, error: '' });
+async function changePassword() {
+  if (credentials.pending) return;
+  if (credentials.next !== credentials.confirm) {
+    credentials.error = 'Новые пароли не совпадают';
+    return;
+  }
+  credentials.pending = true;
+  credentials.error = '';
+  try {
+    await window.aura.changePassword(credentials.current, credentials.next);
+    await doLogout();
+    showToast('Пароль PAL изменён. Войдите с новым паролем.');
+  } catch (error) {
+    credentials.error = cleanError(error);
+  } finally {
+    credentials.current = credentials.next = credentials.confirm = '';
+    credentials.pending = false;
+  }
 }
 
 async function doLogout(): Promise<void> {
@@ -198,7 +219,18 @@ async function doLogout(): Promise<void> {
               <span v-if="state.profile.role === 'admin'" class="mode-pill admin">Админ</span>
               <span class="mode-pill" :class="{ demo: state.mode === 'demo' }">{{ state.mode === 'demo' ? 'Демо' : 'API' }}</span>
             </div>
-            <button class="ghost-danger" type="button" :disabled="state.loggingOut" @click="doLogout">
+            <details v-if="state.mode !== 'demo'" class="pal-password">
+              <summary>Сменить пароль AuraLauncher и PAL</summary>
+              <form @submit.prevent="changePassword">
+                <p>От 10 до 128 символов без пробелов. После смены войдите заново.</p>
+                <input v-model="credentials.current" class="aura-input" type="password" autocomplete="current-password" placeholder="Текущий пароль PAL" required maxlength="128" />
+                <input v-model="credentials.next" class="aura-input" type="password" autocomplete="new-password" placeholder="Новый пароль" required minlength="10" maxlength="128" />
+                <input v-model="credentials.confirm" class="aura-input" type="password" autocomplete="new-password" placeholder="Повторите новый пароль" required maxlength="128" />
+                <span v-if="credentials.error" role="alert">{{ credentials.error }}</span>
+                <button class="ghost-btn" type="submit" :disabled="credentials.pending">{{ credentials.pending ? 'Сохраняем…' : 'Сменить пароль' }}</button>
+              </form>
+            </details>
+            <button class="ghost-danger" type="button" :disabled="state.loggingOut || credentials.pending" @click="doLogout">
               <AuraIcon name="logout" :size="15" />
               {{ state.loggingOut ? 'Выходим…' : 'Выйти из аккаунта' }}
             </button>
@@ -605,4 +637,13 @@ async function doLogout(): Promise<void> {
   opacity: 0;
   transform: translateY(8px);
 }
+.pal-password summary { cursor: pointer; font-weight: 700; }
+.pal-password form { display: grid; gap: 10px; margin-top: 12px; }
+.pal-password input {
+  width: 100%; padding: 10px 12px; color: inherit; background: rgba(0,0,0,.14);
+  border: 1px solid rgba(255,255,255,.25); border-radius: 12px;
+}
+.pal-password input:focus { outline: 2px solid #ffad95; }
+.pal-password p, .pal-password span { font-size: 13px; }
+.pal-password span { color: #ffad95; }
 </style>

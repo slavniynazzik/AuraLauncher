@@ -3,6 +3,7 @@ pub mod backend;
 pub mod channels;
 pub mod launcher;
 mod pal;
+mod updates;
 mod servers;
 pub mod paths;
 pub mod session_store;
@@ -68,6 +69,7 @@ pub fn run() {
 
             app.manage(state);
             app.manage(launcher);
+            updates::update_status(false);
             Ok(())
         })
         .on_page_load(|webview, payload| {
@@ -95,11 +97,13 @@ pub fn run() {
             app::auth_login,
             app::auth_register,
             app::profile_update,
+            app::auth_password,
             app::auth_logout,
             app::auth_refresh,
             app::server_refresh,
             app::settings_update,
             app::admin_invite,
+            app::admin_player,
             app::admin_server_files,
             app::admin_publish_news,
             app::admin_client_files,
@@ -110,6 +114,8 @@ pub fn run() {
             app::admin_whitelist_add,
             app::admin_whitelist_remove,
             app::launch_play,
+            app::sync_client_files,
+            updates::update_status,
             app::launch_stop,
             app::launch_logs,
             app::window_minimize,
@@ -122,6 +128,7 @@ pub fn run() {
         .expect("Не удалось инициализировать AuraLauncher");
 
     app.run(|handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) { updates::install_on_exit(); }
         if matches!(
             event,
             tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }

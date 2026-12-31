@@ -9,9 +9,9 @@ use aura_authlib::{build_authlib_jvm_args, ensure_authlib_injector};
 use aura_downloader::{download_batch, BatchOptions, DownloadTask, FileHash, HashAlgorithm};
 use aura_java::{ensure_java, EnsureJavaOptions};
 use aura_minecraft_core::{
-    build_asset_downloads, build_launch_arguments, client_jar_path, extract_natives, fetch_asset_index,
-    platform_os, resolve_fabric_version, resolve_libraries, AuthOptions, LaunchOptions, RuleContext,
-    ServerAddress,
+    build_asset_downloads, build_launch_arguments, client_jar_path, extract_natives,
+    fetch_asset_index, platform_os, resolve_fabric_version, resolve_libraries, AuthOptions,
+    LaunchOptions, RuleContext, ServerAddress,
 };
 use aura_shared::{
     is_valid_client_file_path, BackendError, LaunchProgress, LaunchState, LaunchStatus, LogLine,
@@ -34,8 +34,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 fn os_release() -> String {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
         use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+        use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
         let mut info = OSVERSIONINFOW {
             dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
             ..Default::default()
@@ -61,7 +61,11 @@ fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
         match component {
             Component::Normal(part) => target.push(part),
             Component::CurDir => {}
-            _ => return Err(format!("Подозрительный путь в манифесте клиента: {relative}")),
+            _ => {
+                return Err(format!(
+                    "Подозрительный путь в манифесте клиента: {relative}"
+                ))
+            }
         }
     }
     Ok(target)
@@ -72,6 +76,78 @@ fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
 struct AppliedManifest {
     #[serde(default)]
     files: Vec<String>,
+}
+
+fn pack_path(root: &Path, path: &str) -> Result<PathBuf, String> {
+    if !is_valid_client_file_path(path) {
+        return Err(format!("Недопустимый путь сборки: {path}"));
+    }
+    let dest = resolve_inside(root, path)?;
+    for p in [root, dest.parent().unwrap(), dest.as_path()] {
+        match std::fs::symlink_metadata(p) {
+            Ok(meta) => {
+                #[cfg(windows)]
+                let link = {
+                    use std::os::windows::fs::MetadataExt;
+                    meta.file_attributes() & 0x400 != 0
+                };
+                #[cfg(not(windows))]
+                let link = meta.is_symlink();
+                if link {
+                    return Err(format!("Ссылка в пути сборки: {path}"));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(dest)
+}
+
+fn pack_tasks(
+    root: &Path,
+    manifest: &aura_shared::ClientManifest,
+) -> Result<Vec<DownloadTask>, String> {
+    let mut seen = std::collections::HashSet::new();
+    manifest
+        .files
+        .iter()
+        .map(|file| {
+            let dest = pack_path(root, &file.path)?;
+            let demo = file.url.starts_with("http://127.0.0.1:");
+            if !seen.insert(file.path.to_ascii_lowercase())
+                || file.size == 0
+                || file.sha1.len() != 40
+                || !file.sha1.bytes().all(|b| b.is_ascii_hexdigit())
+                || !(file.url.starts_with("https://") || demo)
+            {
+                return Err(format!("Некорректная запись манифеста: {}", file.path));
+            }
+            let hash = if let Some(digest) = file
+                .url
+                .strip_prefix("https://1.msk.game.apexnodes.xyz:24388/v1/files/")
+            {
+                if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(format!("Неверная ссылка для {}", file.path));
+                }
+                FileHash {
+                    algorithm: HashAlgorithm::Sha256,
+                    value: digest.to_string(),
+                }
+            } else {
+                FileHash {
+                    algorithm: HashAlgorithm::Sha1,
+                    value: file.sha1.clone(),
+                }
+            };
+            Ok(DownloadTask {
+                url: file.url.clone(),
+                dest,
+                size: Some(file.size),
+                hash: Some(hash),
+            })
+        })
+        .collect()
 }
 
 /// Paths from the previously applied manifest that are no longer delivered and
@@ -89,7 +165,8 @@ fn stale_client_files(previous: &[String], current: &[String]) -> Vec<String> {
 /// "fetch failed" wording recognizable for callers/tests that produce it.
 pub fn describe_launch_error(message: &str) -> String {
     if message.trim().eq_ignore_ascii_case("fetch failed") {
-        return "Нет соединения с сервером загрузки. Проверьте интернет и повторите запуск.".to_string();
+        return "Нет соединения с сервером загрузки. Проверьте интернет и повторите запуск."
+            .to_string();
     }
     message.to_string()
 }
@@ -157,7 +234,10 @@ impl LauncherService {
 
     fn update<F: FnOnce(&mut LaunchState)>(&self, patch: F) {
         let snapshot = {
-            let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             patch(&mut inner.launch);
             inner.launch.clone()
         };
@@ -175,7 +255,10 @@ impl LauncherService {
             line: truncated,
         };
         {
-            let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             inner.logs.push(entry.clone());
             let len = inner.logs.len();
             if len > MAX_LOGS {
@@ -198,9 +281,19 @@ impl LauncherService {
     }
 
     pub async fn play(self: &Arc<Self>) -> Result<(), String> {
+        self.start(false).await
+    }
+
+    pub async fn start(self: &Arc<Self>, files_only: bool) -> Result<(), String> {
         {
-            let mut inner = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !matches!(inner.launch.status, LaunchStatus::Idle | LaunchStatus::Error) {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !matches!(
+                inner.launch.status,
+                LaunchStatus::Idle | LaunchStatus::Error
+            ) {
                 return Err("Игра уже запускается или запущена".to_string());
             }
             // Reserve the slot synchronously so a second `play` cannot slip in
@@ -211,7 +304,7 @@ impl LauncherService {
         self.stop_requested.store(false, Ordering::SeqCst);
         let service = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            service.run().await;
+            service.run(files_only).await;
         });
         Ok(())
     }
@@ -276,18 +369,24 @@ impl LauncherService {
         });
     }
 
-    async fn run(self: Arc<Self>) {
+    async fn run(self: Arc<Self>, files_only: bool) {
         let generation = self.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let token = CancellationToken::new();
-        *self.cancel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some((generation, token.clone()));
+        *self
+            .cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((generation, token.clone()));
         if self.stop_requested.load(Ordering::SeqCst) {
             token.cancel();
         }
 
-        let outcome = self.prepare_and_spawn(&token).await;
+        let outcome = self.prepare_and_spawn(&token, files_only).await;
         match outcome {
-            Ok(spawned) => {
+            Ok(None) => {
+                let message = self.get_state().message;
+                self.finish_stopped(&message);
+            }
+            Ok(Some(spawned)) => {
                 self.supervise(spawned, &token).await;
             }
             Err(Failure::Stopped) => {
@@ -300,7 +399,12 @@ impl LauncherService {
                 self.stop_requested.store(false, Ordering::SeqCst);
                 self.update(|state| {
                     state.status = LaunchStatus::Error;
-                    state.message = "Не удалось запустить игру".to_string();
+                    state.message = if files_only {
+                        "Не удалось обновить сборку"
+                    } else {
+                        "Не удалось запустить игру"
+                    }
+                    .to_string();
                     state.error = Some(message);
                     state.progress = None;
                     state.started_at = None;
@@ -310,13 +414,20 @@ impl LauncherService {
             }
         }
 
-        let mut slot = self.cancel.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut slot = self
+            .cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if slot.as_ref().is_some_and(|(id, _)| *id == generation) {
             *slot = None;
         }
     }
 
-    async fn prepare_and_spawn(self: &Arc<Self>, token: &CancellationToken) -> Result<Spawned, Failure> {
+    async fn prepare_and_spawn(
+        self: &Arc<Self>,
+        token: &CancellationToken,
+        files_only: bool,
+    ) -> Result<Option<Spawned>, Failure> {
         if token.is_cancelled() || self.stop_requested.load(Ordering::SeqCst) {
             return Err(Failure::Stopped);
         }
@@ -336,29 +447,39 @@ impl LauncherService {
         self.log(LogStream::System, "Подготовка к запуску…");
 
         // 1. Keep the session fresh before touching the network-heavy part.
-        let mut active = self.state.ensure_session_fresh().await.map_err(Failure::Message)?;
+        let mut active = self
+            .state
+            .ensure_session_fresh()
+            .await
+            .map_err(Failure::Message)?;
         self.check_stopped(token)?;
 
-        // 2. Backend data: launcher config, client manifest, server address.
-        self.update(|state| state.message = "Получение данных сервера…".to_string());
-        let (config, manifest, server_info) = tokio::join!(
-            backend.get_launcher_config(),
-            backend.get_client_manifest(&active.access_token),
-            backend.get_server()
-        );
-        self.check_stopped(token)?;
-        let config = config.map_err(|error| backend_failure(error, token, self))?;
-        let manifest = match manifest {
+        self.update(|state| state.message = "Получение манифеста сборки…".to_string());
+        let manifest = match backend.get_client_manifest(&active.access_token).await {
             Err(error) if error.status == 401 => {
-                let renewed = self.state.refresh_session(Some(&active.access_token)).await.map_err(Failure::Message)?;
+                let renewed = self
+                    .state
+                    .refresh_session(Some(&active.access_token))
+                    .await
+                    .map_err(Failure::Message)?;
                 if renewed.profile.uuid != active.profile.uuid {
-                    return Err(Failure::Message("Аккаунт изменился. Повторите запуск.".into()));
+                    return Err(Failure::Message(
+                        "Аккаунт изменился. Повторите запуск.".into(),
+                    ));
                 }
                 active = renewed;
                 backend.get_client_manifest(&active.access_token).await
             }
             other => other,
-        }.map_err(|error| backend_failure(error, token, self))?;
+        }
+        .map_err(|error| backend_failure(error, token, self))?;
+        self.sync_pack(&manifest, token).await?;
+        if files_only {
+            return Ok(None);
+        }
+        let (config, server_info) =
+            tokio::join!(backend.get_launcher_config(), backend.get_server());
+        let config = config.map_err(|error| backend_failure(error, token, self))?;
         let server_info = server_info.map_err(|error| backend_failure(error, token, self))?;
         let version_id = if config.version.is_empty() {
             server_info.version.clone()
@@ -490,7 +611,12 @@ impl LauncherService {
             .downloads
             .as_ref()
             .and_then(|downloads| downloads.client.as_ref())
-            .ok_or_else(|| Failure::Message(format!("В версии {} отсутствует клиентский jar", version.id)))?;
+            .ok_or_else(|| {
+                Failure::Message(format!(
+                    "В версии {} отсутствует клиентский jar",
+                    version.id
+                ))
+            })?;
         tasks.push(DownloadTask {
             url: client.url.clone(),
             // The vanilla jar lives under the vanilla version id, also when Fabric is layered on top.
@@ -525,24 +651,6 @@ impl LauncherService {
                 hash: Some(FileHash {
                     algorithm: HashAlgorithm::Sha1,
                     value: asset.sha1,
-                }),
-            });
-        }
-
-        // 6. Files delivered by our own backend (mods / client pack updates).
-        for file in &manifest.files {
-            if !is_valid_client_file_path(&file.path) {
-                return Err(failure_with(&self.is_stopping(token), "Недопустимый путь файла клиента".to_string()));
-            }
-            let dest = resolve_inside(&paths.instance_dir, &file.path)
-                .map_err(|error| failure_with(&self.is_stopping(token), error))?;
-            tasks.push(DownloadTask {
-                url: file.url.clone(),
-                dest,
-                size: Some(file.size),
-                hash: Some(FileHash {
-                    algorithm: HashAlgorithm::Sha1,
-                    value: file.sha1.clone(),
                 }),
             });
         }
@@ -595,13 +703,6 @@ impl LauncherService {
             .map_err(|error| failure_with(&self.is_stopping(token), error.message))?;
         }
         self.check_stopped(token)?;
-        let current_paths: Vec<String> = manifest
-            .files
-            .iter()
-            .map(|file| file.path.clone())
-            .collect();
-        self.sync_applied_client_files(&paths.applied_manifest_file, &current_paths)
-            .await;
 
         // 7. Legacy native libraries (pre-1.19 versions); modern versions carry natives on the classpath.
         if !libraries.native_jars.is_empty() {
@@ -644,9 +745,10 @@ impl LauncherService {
                     });
                 });
             });
-            let jar_path = ensure_authlib_injector(&paths.cache_dir, Some(token.clone()), Some(authlib_bytes))
-                .await
-                .map_err(|error| failure_with(&self.is_stopping(token), error))?;
+            let jar_path =
+                ensure_authlib_injector(&paths.cache_dir, Some(token.clone()), Some(authlib_bytes))
+                    .await
+                    .map_err(|error| failure_with(&self.is_stopping(token), error))?;
             extra_jvm_args.extend(
                 build_authlib_jvm_args(&jar_path, root)
                     .map_err(|error| failure_with(&self.is_stopping(token), error))?,
@@ -657,7 +759,10 @@ impl LauncherService {
 
         if server_info.host == crate::pal::HOST && server_info.port == crate::pal::PORT {
             if let Err(error) = crate::servers::ensure(&paths.instance_dir) {
-                self.log(LogStream::System, &format!("Список серверов оставлен без изменений: {error}"));
+                self.log(
+                    LogStream::System,
+                    &format!("Список серверов оставлен без изменений: {error}"),
+                );
             }
         }
 
@@ -669,9 +774,22 @@ impl LauncherService {
         });
         let mut relay = None;
         if aura && server_info.host == crate::pal::HOST && server_info.port == crate::pal::PORT {
-            if let Ok((address, guard)) = crate::pal::start(active.access_token.clone()).await {
+            let service = Arc::downgrade(self);
+            let report = move |line: &str| {
+                if let Some(service) = service.upgrade() {
+                    service.log(LogStream::System, line);
+                }
+            };
+            if let Ok((address, guard)) =
+                crate::pal::start(active.access_token.clone(), report).await
+            {
                 server = Some(address);
                 relay = Some(guard);
+            } else {
+                self.log(
+                    LogStream::System,
+                    "PAL: локальное соединение недоступно. Войдите в игре.",
+                );
             }
         }
         let built = build_launch_arguments(&LaunchOptions {
@@ -690,8 +808,19 @@ impl LauncherService {
             auth: AuthOptions {
                 player_name: active.profile.name.clone(),
                 uuid: active.profile.uuid.clone(),
-                access_token: if aura { uuid::Uuid::new_v4().to_string() } else { active.access_token.clone() },
-                user_type: Some(if yggdrasil_root.is_some() { "mojang" } else { "msa" }.to_string()),
+                access_token: if aura {
+                    uuid::Uuid::new_v4().to_string()
+                } else {
+                    active.access_token.clone()
+                },
+                user_type: Some(
+                    if yggdrasil_root.is_some() {
+                        "mojang"
+                    } else {
+                        "msa"
+                    }
+                    .to_string(),
+                ),
                 client_id: None,
                 xuid: None,
             },
@@ -770,12 +899,12 @@ impl LauncherService {
 
         // Silence "unused mut" on non-Windows targets where creation_flags is absent.
         let _ = &mut child;
-        Ok(Spawned {
+        Ok(Some(Spawned {
             _relay: relay,
             child,
             pid,
             running_since,
-        })
+        }))
     }
 
     async fn supervise(self: &Arc<Self>, mut spawned: Spawned, token: &CancellationToken) {
@@ -819,9 +948,78 @@ impl LauncherService {
         self.handle_exit(exit_code, spawned.running_since).await;
     }
 
+    async fn sync_pack(
+        &self,
+        manifest: &aura_shared::ClientManifest,
+        token: &CancellationToken,
+    ) -> Result<(), Failure> {
+        let paths = &self.state.paths;
+        let tasks = pack_tasks(&paths.instance_dir, manifest).map_err(Failure::Message)?;
+        let total = tasks.len() as u64;
+        let mut downloaded = 0;
+        for (i, (file, task)) in manifest.files.iter().zip(tasks.iter()).enumerate() {
+            self.check_stopped(token)?;
+            self.update(|s| {
+                s.status = LaunchStatus::Downloading;
+                s.message = format!("Сборка · {} из {total} · {}", i + 1, file.path);
+                s.progress = Some(LaunchProgress {
+                    label: file.path.clone(),
+                    current: i as u64,
+                    total,
+                });
+            });
+            let changed = aura_downloader::download_file(
+                task,
+                &aura_downloader::DownloadOptions {
+                    cancel: Some(token.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| failure_with(&self.is_stopping(token), format!("{}: {e}", file.path)))?;
+            if changed {
+                downloaded += 1;
+            }
+            self.log(
+                LogStream::System,
+                &format!(
+                    "{} · {}",
+                    if changed {
+                        "Загружен"
+                    } else {
+                        "Проверен"
+                    },
+                    file.path
+                ),
+            );
+        }
+        self.check_stopped(token)?;
+        let current: Vec<_> = manifest.files.iter().map(|f| f.path.clone()).collect();
+        self.sync_applied_client_files(&paths.applied_manifest_file, &current)
+            .await?;
+        let message = if total == 0 {
+            "На сервере пока нет файлов сборки".to_string()
+        } else {
+            format!(
+                "Сборка {} · проверено {total}, загружено {downloaded}",
+                manifest.version
+            )
+        };
+        self.log(LogStream::System, &message);
+        self.update(|s| {
+            s.message = message;
+            s.progress = None;
+        });
+        Ok(())
+    }
+
     /// Deletes client files that disappeared from the manifest and records the
     /// applied set, so removing a mod on the backend removes it for every player.
-    async fn sync_applied_client_files(&self, state_file: &Path, current: &[String]) {
+    async fn sync_applied_client_files(
+        &self,
+        state_file: &Path,
+        current: &[String],
+    ) -> Result<(), Failure> {
         let previous = crate::store::read_json::<AppliedManifest>(state_file)
             .await
             .map(|manifest| manifest.files)
@@ -829,16 +1027,17 @@ impl LauncherService {
         let stale = stale_client_files(&previous, current);
         let mut removed = Vec::new();
         for old in stale {
-            let Ok(target) = resolve_inside(&self.state.paths.instance_dir, &old) else {
+            let Ok(target) = pack_path(&self.state.paths.instance_dir, &old) else {
                 continue;
             };
             match tokio::fs::remove_file(&target).await {
                 Ok(()) => removed.push(old),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => self.log(
-                    LogStream::System,
-                    &format!("Не удалось удалить устаревший файл {old}: {error}"),
-                ),
+                Err(error) => {
+                    return Err(Failure::Message(format!(
+                        "Не удалось удалить устаревший файл {old}: {error}"
+                    )))
+                }
             }
         }
         if !removed.is_empty() {
@@ -850,12 +1049,13 @@ impl LauncherService {
         let applied = AppliedManifest {
             files: current.to_vec(),
         };
-        if let Err(error) = crate::store::write_json_atomic(state_file, &applied).await {
-            self.log(
-                LogStream::System,
-                &format!("Не удалось сохранить список файлов клиента: {error}"),
-            );
-        }
+        crate::store::write_json_atomic(state_file, &applied)
+            .await
+            .map_err(|error| {
+                Failure::Message(format!(
+                    "Не удалось сохранить список файлов клиента: {error}"
+                ))
+            })
     }
 
     async fn handle_exit(&self, code: Option<i32>, running_since: i64) {
@@ -931,11 +1131,19 @@ fn failure_with(stopped: &bool, message: String) -> Failure {
     }
 }
 
-fn backend_failure(error: BackendError, token: &CancellationToken, service: &LauncherService) -> Failure {
+fn backend_failure(
+    error: BackendError,
+    token: &CancellationToken,
+    service: &LauncherService,
+) -> Failure {
     failure_with(&service.is_stopping(token), error.message)
 }
 
-async fn read_lines<R: AsyncRead + Unpin>(reader: R, stream: LogStream, service: Arc<LauncherService>) {
+async fn read_lines<R: AsyncRead + Unpin>(
+    reader: R,
+    stream: LogStream,
+    service: Arc<LauncherService>,
+) {
     let mut lines = tokio::io::BufReader::new(reader).lines();
     loop {
         match lines.next_line().await {
@@ -989,6 +1197,62 @@ mod tests {
         assert_eq!(describe_launch_error("boom"), "boom");
     }
 
+    #[tokio::test]
+    async fn syncs_both_folders_repairs_and_preserves_personal_files() {
+        use tokio::io::AsyncWriteExt;
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let paths = crate::paths::get_paths_in(root.clone(), root.clone());
+        let dir = paths.instance_dir.clone();
+        let (settings, session, stats) = crate::state::load_initial_state(&paths);
+        let service =
+            LauncherService::new(Arc::new(AppState::new(paths, settings, session, stats)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut peer, _) = listener.accept().await.unwrap();
+                let mut reader = tokio::io::BufReader::new(&mut peer);
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap() > 2 {
+                    line.clear();
+                }
+                peer.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+                )
+                .await
+                .unwrap();
+            }
+        });
+        let file = |path: &str| aura_shared::ClientFile {
+            path: path.into(),
+            url: url.clone(),
+            size: 3,
+            sha1: "a9993e364706816aba3e25717850c26c9cd0d89d".into(),
+        };
+        let mut m = aura_shared::ClientManifest {
+            version: "26.3".into(),
+            files: vec![file("mods/test.jar"), file("resourcepacks/test.zip")],
+        };
+        let token = CancellationToken::new();
+        assert!(service.sync_pack(&m, &token).await.is_ok());
+        std::fs::write(dir.join("mods/personal.jar"), b"mine").unwrap();
+        std::fs::write(dir.join("mods/test.jar"), b"bad").unwrap();
+        assert!(service.sync_pack(&m, &token).await.is_ok());
+        server.await.unwrap();
+        assert_eq!(std::fs::read(dir.join("mods/test.jar")).unwrap(), b"abc");
+        assert_eq!(
+            std::fs::read(dir.join("resourcepacks/test.zip")).unwrap(),
+            b"abc"
+        );
+        m.files.push(file("mods/TEST.jar"));
+        assert!(pack_tasks(&dir, &m).is_err());
+        m.files.truncate(1);
+        assert!(service.sync_pack(&m, &token).await.is_ok());
+        assert!(!dir.join("resourcepacks/test.zip").exists());
+        assert!(dir.join("mods/personal.jar").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn keeps_manifest_paths_inside_the_instance_directory() {
         let root = Path::new("C:/games/AuraLauncher/instances/main");
@@ -996,9 +1260,18 @@ mod tests {
             resolve_inside(root, "mods/example.jar").unwrap(),
             root.join("mods").join("example.jar")
         );
-        assert_eq!(resolve_inside(root, "./config/a.toml").unwrap(), root.join("config").join("a.toml"));
+        assert_eq!(
+            resolve_inside(root, "./config/a.toml").unwrap(),
+            root.join("config").join("a.toml")
+        );
 
-        for bad in ["../escape.jar", "mods/../../escape.jar", "/absolute.jar", "C:/Windows/evil.dll", "..\\escape.jar"] {
+        for bad in [
+            "../escape.jar",
+            "mods/../../escape.jar",
+            "/absolute.jar",
+            "C:/Windows/evil.dll",
+            "..\\escape.jar",
+        ] {
             let error = resolve_inside(root, bad).unwrap_err();
             assert!(error.contains("Подозрительный путь"), "{bad}: {error}");
         }
@@ -1016,7 +1289,10 @@ mod tests {
         let current = vec!["mods/KEPT.jar".to_string(), "mods/new.jar".to_string()];
         assert_eq!(
             stale_client_files(&previous, &current),
-            vec!["mods/removed.jar".to_string(), "resourcepacks/pack.ZIP".to_string()]
+            vec![
+                "mods/removed.jar".to_string(),
+                "resourcepacks/pack.ZIP".to_string()
+            ]
         );
         assert!(stale_client_files(&[], &current).is_empty());
     }

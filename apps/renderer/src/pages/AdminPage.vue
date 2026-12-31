@@ -5,6 +5,7 @@ import {
   isValidClientFilePath,
   type NewClientFile,
 } from '@aura/shared';
+import PlayerMenu from '../components/PlayerMenu.vue';
 import ServerExplorer from '../components/ServerExplorer.vue';
 import { invoke } from '@tauri-apps/api/core';
 import NewsEditor from '../components/NewsEditor.vue';
@@ -272,10 +273,17 @@ const players = computed(() => stats.value?.players ?? []);
 /* Whitelist                                                           */
 /* ------------------------------------------------------------------ */
 
+const selectedPlayer = ref('');
+function closePlayer(event: MouseEvent) {
+  if (!(event.target instanceof Element) || !event.target.closest('.player-open')) selectedPlayer.value = '';
+}
+onMounted(() => document.addEventListener('click', closePlayer));
+onBeforeUnmount(() => document.removeEventListener('click', closePlayer));
 const whitelistName = ref('');
 const whitelistLocalError = ref('');
 const whitelistError = computed(() => whitelistLocalError.value || state.adminWhitelistError);
 const filterName=ref('');
+watch(filterName, () => {selectedPlayer.value=''});
 const pendingRemoval=ref('');
 const inviteBusy=ref(false);
 const inviteText=ref('');
@@ -714,12 +722,18 @@ function hueFor(name: string): number {
           </div>
 
           <div v-else-if="whitelistEntries.length" class="wl-list">
-            <article v-for="entry in whitelistEntries" :key="entry.uuid" class="wl-row">
+            <article v-for="entry in whitelistEntries" :key="entry.uuid" class="wl-row player-row"
+              :class="{ 'player-open': selectedPlayer === entry.uuid }" @keydown.esc="selectedPlayer = ''">
+              <button type="button" class="player-trigger" :aria-expanded="selectedPlayer === entry.uuid"
+                :aria-label="'Действия с игроком ' + entry.name"
+                @click.stop="selectedPlayer = selectedPlayer === entry.uuid ? '' : entry.uuid">
               <span class="wl-avatar" :style="{ '--hue': hueFor(entry.name) }">{{ initial(entry.name) }}</span>
               <div class="file-info">
                 <strong>{{ entry.name }}</strong>
                 <span>{{ entry.addedAt ? formatDate(entry.addedAt) + " · " : "" }}{{ entry.uuid }}</span>
               </div>
+              <span aria-hidden="true" class="player-chevron">⌄</span>
+              </button>
               <button v-if="state.mode==='http'" class="ghost-btn small" :disabled="inviteBusy || state.adminWhitelistBusy" @click="invite(entry.name)">Код регистрации</button>
               <button v-if="pendingRemoval===entry.name" class="ghost-btn small" @click="pendingRemoval=''">Отмена</button>
               <button
@@ -733,6 +747,8 @@ function hueFor(name: string): number {
                 <AuraIcon name="close" :size="13" />
                 {{ pendingRemoval===entry.name?'Подтвердить':'Убрать' }}
               </button>
+              <PlayerMenu v-if="selectedPlayer === entry.uuid" :name="entry.name" :uuid="entry.uuid"
+                @close="selectedPlayer = ''" />
             </article>
           </div>
           <p v-else-if="!whitelistError" class="empty-line">{{ filterName?'Игрок не найден':'Белый список пуст' }}</p>
@@ -1458,6 +1474,15 @@ function hueFor(name: string): number {
 .wl-add .text-input {
   min-width: 0;
 }
+.player-row { flex-wrap: wrap; }
+.player-open { border-color: var(--accent-2); }
+.player-trigger {
+  display:flex; align-items:center; gap:10px; text-align:left; color:inherit;
+  min-width:0; flex:1 1 190px; cursor:pointer; padding:3px; border-radius:10px;
+}
+.player-trigger:hover, .player-trigger:focus-visible { background:rgba(255,235,230,.08); }
+.player-chevron { color:var(--accent-2); font-size:20px; line-height:1; }
+.player-open .player-chevron { transform:rotate(180deg); }
 .wl-avatar {
   flex: none;
   width: 32px;

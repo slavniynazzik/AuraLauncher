@@ -41,14 +41,29 @@ public class Smoke {
         System.out.println("PASS server folders, nested config, filtering and restricted paths");
         Files.createDirectory(root.resolve("accounts"));
         var api=new Api(root);
+        var authIp=java.net.InetAddress.getLoopbackAddress();
+        var fake=new Api.Identity() {
+            String password;
+            public String version(UUID id,String n){return password;}
+            public String verify(UUID id,String n,String p,java.net.InetAddress address,boolean create){
+                if(create && password==null) password=p;
+                if(!p.equals(password)) throw new SecurityException();
+                return password;
+            }
+            public void change(UUID id,String n,String p,String next,java.net.InetAddress address){
+                verify(id,n,p,address,false);
+                password=next;
+            }
+        };
+        api.identity=fake;
         api.allowed=Map.of("Player123",UUID.randomUUID().toString());
         String code=api.invite("Player123").split(" ")[2];
         var b=new JsonObject();
         b.addProperty("login","Player123"); b.addProperty("password",Api.random());
-        denied(()->api.auth("POST /v1/auth/register",b));
+        denied(()->api.auth("POST /v1/auth/register",b,authIp));
         b.addProperty("invite",code);
-        api.auth("POST /v1/auth/register",b);
-        denied(()->api.auth("POST /v1/auth/register",b));
+        api.auth("POST /v1/auth/register",b,authIp);
+        denied(()->api.auth("POST /v1/auth/register",b,authIp));
         if(Files.readString(api.path("Player123")).contains(Api.field(b,"password"))) throw new AssertionError();
         try {
             api.start(0);
@@ -72,7 +87,51 @@ public class Smoke {
             var changes=new ArrayList<String>();
             api.changeWhitelist=(token,name,add)->{ changes.add(name+":"+add);return Map.of("entries",List.of(),"enabled",true); };
             request(api,tls,bearer,"POST /v1/admin/whitelist","{\"name\":\"TestUser\"}",401);
-            api.admins=Set.copyOf(api.allowed.values());
+            String endpoint="POST /v1/admin/player";
+            String me=api.allowed.get("Player123");
+            String other=UUID.randomUUID().toString();
+            api.allowed=Map.of("Player123",me,"PlayerTwo",other);
+            var actions=new ArrayList<String>();
+            api.playerAction=(token,r)->{
+                r.checkTarget(r.uuid().equals(me),r.action().equals("unban"),api.linked(r));
+                actions.add(r.action()+":"+r.minutes());
+                return Map.of("online",false);
+            };
+            var input=new JsonObject();
+            input.addProperty("action","stats");input.addProperty("name","PlayerTwo");input.addProperty("uuid",other);
+            request(api,tls,bearer,endpoint,input.toString(),401);
+            api.admins=Set.of(me);
+            request(api,tls,bearer,endpoint,input.toString(),200);
+            input.addProperty("action","ban");
+            request(api,tls,bearer,endpoint,input.toString(),400);
+            for(int minutes:new int[]{-1,5256001,0,1,60,1440,5256000}) {
+                input.addProperty("minutes",minutes);
+                boolean valid=minutes>=0 && minutes<=5256000;
+                request(api,tls,bearer,endpoint,input.toString(),valid?200:400);
+                if(valid) {
+                    var end=api.parsePlayer(input).expiration(1000L);
+                    if(minutes==0 ? end!=null : end.getTime()!=1000L+minutes*60000L) throw new AssertionError();
+                }
+            }
+            input.addProperty("uuid",me);
+            request(api,tls,bearer,endpoint,input.toString(),409);
+            input.addProperty("name","Player123");
+            request(api,tls,bearer,endpoint,input.toString(),409);
+            input.addProperty("name","PlayerTwo");input.addProperty("uuid",other);
+            input.addProperty("action","unban");
+            request(api,tls,bearer,endpoint,input.toString(),200);
+            input.addProperty("action","grant");
+            request(api,tls,bearer,endpoint,input.toString(),409);
+            input.addProperty("confirmation","PlayerTwo");
+            request(api,tls,bearer,endpoint,input.toString(),409);
+            api.write(new Api.Account("PlayerTwo",other,null,null,"","classic"));
+            request(api,tls,bearer,endpoint,input.toString(),200);
+            try { api.parsePlayer(input).checkTarget(false,true,true); throw new AssertionError(); }
+            catch(Api.Conflict expected) {}
+            if(!actions.equals(List.of("stats:0","ban:0","ban:1","ban:60","ban:1440","ban:5256000","unban:0","grant:0")))
+                throw new AssertionError(actions);
+            api.allowed=Map.of("Player123",me);
+            System.out.println("PASS player menu HTTPS ACL, UUID, ban durations, pardon, protected operators and grant confirmation");
             request(api,tls,bearer,"POST /v1/admin/whitelist","{\"name\":\"TestUser\"}",200);
             request(api,tls,bearer,"DELETE /v1/admin/whitelist?name=TestUser","",200);
             request(api,tls,bearer,"DELETE /v1/admin/whitelist?name=Test%0Astop","",400);
@@ -80,10 +139,10 @@ public class Smoke {
             System.out.println("PASS HTTPS, whitelist routing and admin authorization");
             }
         } finally { api.stop(); }
-        var later=new Api(root); later.allowed=api.allowed;
+        var later=new Api(root); later.allowed=api.allowed; later.identity=fake;
         var bad=b.deepCopy(); bad.addProperty("password","anotherpass");
-        denied(()->later.auth("POST /v1/auth/login",bad));
-        var s=Api.JSON.toJsonTree(later.auth("POST /v1/auth/login",b)).getAsJsonObject();
+        denied(()->later.auth("POST /v1/auth/login",bad,authIp));
+        var s=Api.JSON.toJsonTree(later.auth("POST /v1/auth/login",b,authIp)).getAsJsonObject();
         var next=Api.JSON.toJsonTree(later.api("POST /v1/auth/refresh","",s)).getAsJsonObject();
         denied(()->later.api("POST /v1/auth/refresh","",s));
         String access=Api.field(next,"accessToken");
@@ -92,6 +151,11 @@ public class Smoke {
         denied(()->later.ticket("invalid",ip));
         String suffix=".aura.invalid";
         String host=later.ticket(access,ip)+suffix;
+        // A direct connection must not claim even an outstanding ticket for this exact user.
+        if(later.claim("1.msk.game.apexnodes.xyz","Player123",uid,ip)!=null ||
+           later.claim("1.msk.game.apexnodes.xyz","PalOnly",UUID.randomUUID().toString(),ip)!=null ||
+           !later.tickets.containsKey(host.substring(0,48))) throw new AssertionError();
+        System.out.println("PASS ordinary launchers leave PAL in control, with or without an Aura profile");
         if(later.consume(host,"Other",uid,ip)) throw new AssertionError();
         if(later.consume(later.ticket(access,ip)+suffix,"Player123","wrong",ip)) throw new AssertionError();
         if(later.consume(later.ticket(access,ip)+suffix,"Player123",uid,java.net.InetAddress.getByName("192.0.2.1"))) throw new AssertionError();
@@ -152,6 +216,36 @@ public class Smoke {
         later.api("GET /v1/client/manifest",access,b);
         later.api("POST /v1/auth/logout",access,b);
         denied(()->later.api("GET /v1/client/manifest",access,b));
+        var creds=b.deepCopy();
+        var login=Api.JSON.toJsonTree(later.auth("POST /v1/auth/login",creds,authIp)).getAsJsonObject();
+        String key=Api.field(login,"accessToken");
+        creds.addProperty("newPassword",Api.random());
+        later.changePassword(key,creds,authIp);
+        denied(()->later.ticket(key,authIp));
+        denied(()->later.auth("POST /v1/auth/login",b,authIp));
+        creds.addProperty("password",fake.password);
+        var again=Api.JSON.toJsonTree(later.auth("POST /v1/auth/login",creds,authIp)).getAsJsonObject();
+        String current=Api.field(again,"accessToken");
+        fake.password=Api.random();
+        denied(()->later.ticket(current,authIp));
+        denied(()->later.auth("POST /v1/auth/login",creds,authIp));
+        System.out.println("PASS PAL password changes in both directions, revoked session");
+        var legacy=new Api(Files.createTempDirectory("legacy-profile"));
+        Files.createDirectories(legacy.dir.resolve("accounts"));
+        legacy.allowed=later.allowed;
+        legacy.identity=fake;
+        String salt=Api.random(), legacyPassword=Api.field(b,"password");
+        legacy.write(new Api.Account("Player123",uid,salt,
+            Base64.getEncoder().encodeToString(Api.derive(legacyPassword,salt)),"","slim"));
+        denied(()->legacy.auth("POST /v1/auth/login",b,authIp));
+        creds.addProperty("password",fake.password);
+        legacy.auth("POST /v1/auth/login",creds,authIp);
+        if(legacy.read("Player123").hash()!=null || !"slim".equals(legacy.read("Player123").skinModel()))
+            throw new AssertionError();
+        fake.password=null;
+        denied(()->legacy.auth("POST /v1/auth/login",b,authIp));
+        legacy.stop();
+        System.out.println("PASS existing PAL password takes priority, profile preserved, no fallback after linking");
         later.stop();
         System.out.println("PASS registration, replay rejection, persistence, invalid password, refresh, ACL, logout");
     }

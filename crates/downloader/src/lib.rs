@@ -266,6 +266,9 @@ async fn download_attempt(
             }
         })?;
         received += chunk.len() as u64;
+        if task.size.is_some_and(|size| received > size) {
+            return Err(failed(&task.url, "Размер превышает указанный в манифесте".to_string()));
+        }
         if let Some(hasher) = hasher.as_mut() {
             hasher.update(&chunk);
         }

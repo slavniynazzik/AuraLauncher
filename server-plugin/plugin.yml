@@ -1,7 +1,7 @@
 name: AuraBridge
 main: ru.aura.Bridge
-version: 1.4.0
-softdepend: [PAL]
+version: 1.6.0
+depend: [PAL]
 api-version: '1.21'
 commands:
   aurainvite:

@@ -1,6 +1,7 @@
 import { reactive } from 'vue';
 import { listen } from '@tauri-apps/api/event';
 import {
+  APP_VERSION,
   IDLE_LAUNCH_STATE,
   type BackendMode,
   type ClientManifest,
@@ -81,7 +82,7 @@ export const state = reactive<AppState>({
   stats: { totalSeconds: 0, sessions: 0, daily: {} },
   launch: { ...IDLE_LAUNCH_STATE },
   logs: [],
-  appVersion: '1.4.0',
+  appVersion: APP_VERSION,
   dataDir: '',
   cacheDir: '',
   loginPending: false,

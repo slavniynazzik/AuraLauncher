@@ -1,6 +1,6 @@
 [package]
 name = "aura-launcher"
-version = "1.4.0"
+version = "1.7.0"
 description = "AuraLauncher desktop application (Tauri 2 + Rust core)"
 authors = ["AuraCraft"]
 edition.workspace = true
@@ -23,6 +23,11 @@ aura-minecraft-core = { path = "../../../crates/minecraft-core" }
 aura-mock-backend = { path = "../../../crates/mock-backend" }
 aura-shared = { path = "../../../crates/shared" }
 chrono.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+hex.workspace = true
+ring = "0.17"
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true

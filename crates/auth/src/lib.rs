@@ -258,6 +258,15 @@ impl BackendApi for HttpBackendApi {
         Ok(())
     }
 
+    async fn change_password(&self, token: &str, password: &str, next: &str) -> Result<(), BackendError> {
+        let body = json!({"password": password, "newPassword": next});
+        let reply = self.request(Method::POST, "/v1/auth/password", Some(&body), Some(token)).await?;
+        if reply.as_ref().and_then(|v| v["changed"].as_bool()) != Some(true) {
+            return Err(BackendError::new("Сервер не подтвердил смену пароля", 502));
+        }
+        Ok(())
+    }
+
     async fn update_profile(
         &self,
         access_token: &str,
@@ -303,6 +312,11 @@ impl BackendApi for HttpBackendApi {
 
     async fn get_launcher_config(&self) -> Result<LauncherConfig, BackendError> {
         parse_typed(self.request(Method::GET, "/v1/launcher/config", None, None).await?)
+    }
+
+    async fn admin_player(&self, token: &str, input: &Value) -> Result<Value, BackendError> {
+        self.request(Method::POST, "/v1/admin/player", Some(input), Some(token))
+            .await?.ok_or_else(bad_response)
     }
 
     async fn admin_invite(&self, token: &str, name: &str) -> Result<Value, BackendError> {

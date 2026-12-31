@@ -45,6 +45,9 @@ describe('Tauri bridge', () => {
       payload: { login: 'Steve_1', password: 'secret1' },
     });
 
+    await bridge.changePassword('old-password', 'new-password');
+    expect(invoke).toHaveBeenLastCalledWith('auth_password', { password: 'old-password', next: 'new-password' });
+
     await bridge.updateProfile({ skinModel: 'slim' });
     expect(invoke).toHaveBeenLastCalledWith('profile_update', { payload: { skinModel: 'slim' } });
 
