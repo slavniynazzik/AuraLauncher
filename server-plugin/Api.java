@@ -111,10 +111,10 @@ final class Api {
         if(!name.matches("[a-zA-Z0-9_]{3,16}")) throw new IllegalArgumentException();
         return name;
     }
-    synchronized Object adminInvite(String name) {
+    synchronized Object adminInvite(String name, String issuer) {
         String id=allowed.get(checkedName(name));
         if(id==null) throw new Conflict("Ник отсутствует в белом списке");
-        if(admins.contains(id)) throw new Conflict("Код оператора выдаётся только в консоли сервера");
+        if(id.equals(issuer)) throw new Conflict("Нельзя выдать код себе");
         if(Files.exists(path(name))) throw new Conflict("Аккаунт уже зарегистрирован");
         return Map.of("message",invite(name));
     }
@@ -303,7 +303,7 @@ final class Api {
         if(!admins.contains(a.uuid)) throw new SecurityException();
         return switch(route) {
             case "POST /v1/admin/news" -> publish(body);
-            case "POST /v1/admin/invite" -> adminInvite(field(body,"name"));
+            case "POST /v1/admin/invite" -> adminInvite(field(body,"name"),a.uuid);
             case "POST /v1/admin/client-files" -> changeFile(body,false);
             case "DELETE /v1/admin/client-files" -> changeFile(body,true);
             case "GET /v1/admin/server-stats" -> stats;

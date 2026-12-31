@@ -18,7 +18,7 @@ const weekLabel = computed(() => `${formatHours(weekSeconds.value, 1)} из 10 �
 
 const minis = computed(() => [
   {
-    icon: 'zap',
+    icon: 'flame',
     value: `${formatHours(weekSeconds.value, 1)} ч`,
     label: 'За неделю',
     bg: 'linear-gradient(135deg, #ff9a72, #e6507a)',

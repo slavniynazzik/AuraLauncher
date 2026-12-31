@@ -23,8 +23,8 @@ public final class Bridge extends JavaPlugin {
                     String existing=api.allowed.keySet().stream().filter(n->n.equalsIgnoreCase(name)).findFirst().orElse(null);
                     if(add && existing!=null) throw new Api.Conflict("Ник уже в белом списке");
                     if(!add && existing==null) throw new Api.Conflict("Ник уже удалён");
-                    if(Bukkit.getOperators().stream().anyMatch(p->name.equalsIgnoreCase(p.getName())))
-                        throw new Api.Conflict("Изменения для операторов доступны только через консоль");
+                    if(Bukkit.getOperators().stream().anyMatch(p->name.equalsIgnoreCase(p.getName()) && (!add || !name.equals(p.getName()))))
+                        throw new Api.Conflict("Оператора можно только добавить с точным регистром ника");
                     String target=add?name:existing;
                     Bukkit.dispatchCommand(Bukkit.getConsoleSender(),"minecraft:whitelist "+(add?"add ":"remove ")+target);
                     snapshot();

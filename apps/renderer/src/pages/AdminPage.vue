@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import {
   MAX_CLIENT_FILE_UPLOAD_BYTES,
   isValidClientFilePath,
@@ -241,7 +241,7 @@ const statCards = computed(() => {
   if (!data) return [];
   return [
     {
-      icon: 'zap',
+      icon: 'flame',
       label: 'TPS',
       value: data.tps.toFixed(2).replace('.', ','),
       hint: `MSPT ${data.mspt.toFixed(1).replace('.', ',')} мс`,
@@ -287,15 +287,30 @@ watch(filterName, () => {selectedPlayer.value=''});
 const pendingRemoval=ref('');
 const inviteBusy=ref(false);
 const inviteText=ref('');
+const recipient=ref(''), copyHint=ref('');
+let expiry:ReturnType<typeof setTimeout>;
+function hideCode(){
+  clearTimeout(expiry);
+  inviteText.value=recipient.value=copyHint.value='';
+}
+onBeforeUnmount(hideCode);
+async function copyCode(){
+  try {await navigator.clipboard.writeText(inviteText.value);copyHint.value='Скопировано';}
+  catch {copyHint.value='Выделите код и нажмите Ctrl+C';}
+}
 const whitelistEntries = computed(() => (state.adminWhitelist?.entries ?? []).filter(entry =>
   entry.name.toLowerCase().includes(filterName.value.trim().toLowerCase())).sort((a,b)=>a.name.localeCompare(b.name)));
 async function invite(name:string) {
   if(inviteBusy.value) return;
   inviteBusy.value=true;
-  inviteText.value=whitelistLocalError.value='';
+  hideCode();whitelistLocalError.value='';
   try {
     const reply=await invoke<{message:string}>('admin_invite',{payload:{name}});
-    inviteText.value=reply.message;
+    if(!adminReady.value)return;
+    recipient.value=name;
+    inviteText.value=reply.message.split(' — ')[1]?.split(' ')[0] || reply.message;
+    void nextTick(()=>document.querySelector(".invite-result")?.scrollIntoView({block:"nearest"}));
+    expiry=setTimeout(hideCode,900000);
   } catch(e) { whitelistLocalError.value=String(e); } finally {inviteBusy.value=false}
 }
 async function removeName(name:string) {
@@ -309,17 +324,22 @@ watch(whitelistName, () => {
   if (whitelistLocalError.value) whitelistLocalError.value = '';
 });
 
-function submitWhitelist(): void {
-  if (state.adminWhitelistBusy) return;
+async function submitWhitelist(withCode=false) {
+  if (state.adminWhitelistBusy || inviteBusy.value) return;
+  hideCode();
   whitelistLocalError.value = '';
   const name = whitelistName.value.trim();
   if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) {
     whitelistLocalError.value = 'Ник: 3–16 символов, латинские буквы, цифры и «_»';
     return;
   }
-  void addAdminWhitelistEntry(name).then((ok) => {
-    if (ok) whitelistName.value = '';
-  });
+  const existing=state.adminWhitelist?.entries.find(e=>e.name.toLowerCase()===name.toLowerCase());
+  if(!withCode || !existing){
+    if(!await addAdminWhitelistEntry(name))return;
+  }
+  whitelistName.value='';
+  filterName.value='';
+  if(withCode)await invite(existing?.name || name);
 }
 
 function formatDate(ts: number): string {
@@ -367,6 +387,117 @@ function hueFor(name: string): number {
           <div><dt>UUID</dt><dd class="mono">{{ profile.uuid }}</dd></div>
           <div><dt>Режим</dt><dd>{{ state.mode === 'demo' ? 'Демо-бэкенд' : 'HTTP API' }}</dd></div>
         </dl>
+      </section>
+
+      <!-- ---------------------------------------------------------- -->
+      <!-- Whitelist                                                   -->
+      <!-- ---------------------------------------------------------- -->
+      <section class="panel-section" data-section="whitelist">
+        <div class="panel-head">
+          <div>
+            <h2>Белый список и регистрация</h2>
+            <p>Введите ник игрока. Новый код действует 15 минут и заменяет предыдущий. Передавайте его только владельцу ника.</p>
+          </div>
+          <button
+            class="ghost-btn small"
+            type="button"
+            :disabled="state.adminWhitelistLoading || state.adminWhitelistBusy"
+            @click="loadAdminWhitelist"
+          >
+            <AuraIcon name="refresh" :size="14" :class="{ spin: state.adminWhitelistLoading }" />
+            Обновить
+          </button>
+        </div>
+
+        <section class="card">
+          <div class="wl-top">
+            <div class="wl-status">
+              <span
+                class="source-chip"
+                :class="{
+                  offline: state.adminWhitelist && !state.adminWhitelist.enabled,
+                  pending: !state.adminWhitelist,
+                }"
+              >
+                <span class="live-dot" />
+                {{
+                  !state.adminWhitelist
+                    ? 'Whitelist загружается…'
+                    : state.adminWhitelist.enabled
+                      ? 'Whitelist включён'
+                      : 'Whitelist выключен'
+                }}
+              </span>
+              <span class="source-hint">Игроков в списке: {{ whitelistEntries.length }}</span>
+            </div>
+            <form class="wl-add" @submit.prevent="submitWhitelist(false)">
+              <input
+                v-model="whitelistName"
+                class="text-input"
+                type="text"
+                maxlength="16"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="Ник игрока"
+                aria-label="Ник игрока для whitelist"
+                :disabled="state.adminWhitelistBusy || inviteBusy"
+              />
+              <button class="primary-btn" type="submit" :disabled="state.adminWhitelistBusy || inviteBusy">
+                <AuraIcon :name="state.adminWhitelistBusy ? 'refresh' : 'check'" :size="15" :class="{ spin: state.adminWhitelistBusy }" />
+                {{ state.adminWhitelistBusy ? 'Сохраняем…' : 'Только в список' }}
+              </button>
+            <button v-if="state.mode==='http'" class="primary-btn" type="button" :disabled="inviteBusy || state.adminWhitelistBusy" @click="submitWhitelist(true)">{{ inviteBusy?'Выдаём…':'Добавить и выдать код' }}</button>
+            </form>
+          </div>
+
+          <input v-model="filterName" class="text-input" placeholder="Поиск по нику" aria-label="Поиск по нику" />
+          <div v-if="inviteText" class="wl-row invite-result" role="status">
+            <strong>Код для {{ recipient }}</strong><code>{{ inviteText }}</code>
+            <button type="button" class="ghost-btn small" @click="copyCode">{{ copyHint || 'Копировать код' }}</button>
+            <button type="button" class="ghost-btn small" @click="hideCode">Скрыть</button>
+          </div>
+          <div v-if="whitelistError" class="inline-error">
+            <AuraIcon name="alert" :size="15" />
+            <span>{{ whitelistError }}</span>
+          </div>
+
+          <div v-if="state.adminWhitelistLoading && !state.adminWhitelist" class="loading-line">
+            <span class="mini-spinner" />
+            Загружаем whitelist…
+          </div>
+
+          <div v-else-if="whitelistEntries.length" class="wl-list">
+            <article v-for="entry in whitelistEntries" :key="entry.uuid" class="wl-row player-row"
+              :class="{ 'player-open': selectedPlayer === entry.uuid }" @keydown.esc="selectedPlayer = ''">
+              <button type="button" class="player-trigger" :aria-expanded="selectedPlayer === entry.uuid"
+                :aria-label="'Действия с игроком ' + entry.name"
+                @click.stop="selectedPlayer = selectedPlayer === entry.uuid ? '' : entry.uuid">
+              <span class="wl-avatar" :style="{ '--hue': hueFor(entry.name) }">{{ initial(entry.name) }}</span>
+              <div class="file-info">
+                <strong>{{ entry.name }}</strong>
+                <span>{{ entry.addedAt ? formatDate(entry.addedAt) + " · " : "" }}{{ entry.uuid }}</span>
+              </div>
+              <span aria-hidden="true" class="player-chevron">⌄</span>
+              </button>
+              <button v-if="state.mode==='http'" class="ghost-btn small" :disabled="inviteBusy || state.adminWhitelistBusy" @click="invite(entry.name)">Код регистрации</button>
+              <button v-if="pendingRemoval===entry.name" class="ghost-btn small" @click="pendingRemoval=''">Отмена</button>
+              <button
+                class="row-remove"
+                type="button"
+                :disabled="state.adminWhitelistBusy || entry.name===profile?.name"
+                :title="`Убрать ${entry.name} из whitelist`"
+                :aria-label="`Убрать ${entry.name} из whitelist`"
+                @click="removeName(entry.name)"
+              >
+                <AuraIcon name="close" :size="13" />
+                {{ pendingRemoval===entry.name?'Подтвердить':'Убрать' }}
+              </button>
+              <PlayerMenu v-if="selectedPlayer === entry.uuid" :name="entry.name" :uuid="entry.uuid"
+                @close="selectedPlayer = ''" />
+            </article>
+          </div>
+          <p v-else-if="!whitelistError" class="empty-line">{{ filterName?'Игрок не найден':'Белый список пуст' }}</p>
+        </section>
       </section>
 
       <!-- ---------------------------------------------------------- -->
@@ -649,111 +780,6 @@ function hueFor(name: string): number {
         </section>
       </section>
 
-      <!-- ---------------------------------------------------------- -->
-      <!-- Whitelist                                                   -->
-      <!-- ---------------------------------------------------------- -->
-      <section class="panel-section" data-section="whitelist">
-        <div class="panel-head">
-          <div>
-            <h2>Whitelist</h2>
-            <p>Список игроков, которым разрешён вход на сервер. Изменения сразу сохраняются на бэкенде.</p>
-          </div>
-          <button
-            class="ghost-btn small"
-            type="button"
-            :disabled="state.adminWhitelistLoading || state.adminWhitelistBusy"
-            @click="loadAdminWhitelist"
-          >
-            <AuraIcon name="refresh" :size="14" :class="{ spin: state.adminWhitelistLoading }" />
-            Обновить
-          </button>
-        </div>
-
-        <section class="card">
-          <div class="wl-top">
-            <div class="wl-status">
-              <span
-                class="source-chip"
-                :class="{
-                  offline: state.adminWhitelist && !state.adminWhitelist.enabled,
-                  pending: !state.adminWhitelist,
-                }"
-              >
-                <span class="live-dot" />
-                {{
-                  !state.adminWhitelist
-                    ? 'Whitelist загружается…'
-                    : state.adminWhitelist.enabled
-                      ? 'Whitelist включён'
-                      : 'Whitelist выключен'
-                }}
-              </span>
-              <span class="source-hint">Игроков в списке: {{ whitelistEntries.length }}</span>
-            </div>
-            <form class="wl-add" @submit.prevent="submitWhitelist">
-              <input
-                v-model="whitelistName"
-                class="text-input"
-                type="text"
-                maxlength="16"
-                spellcheck="false"
-                autocomplete="off"
-                placeholder="Ник игрока (3–16 символов)"
-                aria-label="Ник игрока для whitelist"
-                :disabled="state.adminWhitelistBusy"
-              />
-              <button class="primary-btn" type="submit" :disabled="state.adminWhitelistBusy">
-                <AuraIcon :name="state.adminWhitelistBusy ? 'refresh' : 'check'" :size="15" :class="{ spin: state.adminWhitelistBusy }" />
-                {{ state.adminWhitelistBusy ? 'Сохраняем…' : 'Добавить' }}
-              </button>
-            </form>
-          </div>
-
-          <input v-model="filterName" class="text-input" placeholder="Поиск по нику" aria-label="Поиск по нику" />
-          <div v-if="inviteText" class="wl-row"><code style="user-select:text">{{ inviteText }}</code><button class="ghost-btn small" @click="inviteText=''">Скрыть</button></div>
-          <div v-if="whitelistError" class="inline-error">
-            <AuraIcon name="alert" :size="15" />
-            <span>{{ whitelistError }}</span>
-          </div>
-
-          <div v-if="state.adminWhitelistLoading && !state.adminWhitelist" class="loading-line">
-            <span class="mini-spinner" />
-            Загружаем whitelist…
-          </div>
-
-          <div v-else-if="whitelistEntries.length" class="wl-list">
-            <article v-for="entry in whitelistEntries" :key="entry.uuid" class="wl-row player-row"
-              :class="{ 'player-open': selectedPlayer === entry.uuid }" @keydown.esc="selectedPlayer = ''">
-              <button type="button" class="player-trigger" :aria-expanded="selectedPlayer === entry.uuid"
-                :aria-label="'Действия с игроком ' + entry.name"
-                @click.stop="selectedPlayer = selectedPlayer === entry.uuid ? '' : entry.uuid">
-              <span class="wl-avatar" :style="{ '--hue': hueFor(entry.name) }">{{ initial(entry.name) }}</span>
-              <div class="file-info">
-                <strong>{{ entry.name }}</strong>
-                <span>{{ entry.addedAt ? formatDate(entry.addedAt) + " · " : "" }}{{ entry.uuid }}</span>
-              </div>
-              <span aria-hidden="true" class="player-chevron">⌄</span>
-              </button>
-              <button v-if="state.mode==='http'" class="ghost-btn small" :disabled="inviteBusy || state.adminWhitelistBusy" @click="invite(entry.name)">Код регистрации</button>
-              <button v-if="pendingRemoval===entry.name" class="ghost-btn small" @click="pendingRemoval=''">Отмена</button>
-              <button
-                class="row-remove"
-                type="button"
-                :disabled="state.adminWhitelistBusy || entry.name===profile?.name"
-                :title="`Убрать ${entry.name} из whitelist`"
-                :aria-label="`Убрать ${entry.name} из whitelist`"
-                @click="removeName(entry.name)"
-              >
-                <AuraIcon name="close" :size="13" />
-                {{ pendingRemoval===entry.name?'Подтвердить':'Убрать' }}
-              </button>
-              <PlayerMenu v-if="selectedPlayer === entry.uuid" :name="entry.name" :uuid="entry.uuid"
-                @close="selectedPlayer = ''" />
-            </article>
-          </div>
-          <p v-else-if="!whitelistError" class="empty-line">{{ filterName?'Игрок не найден':'Белый список пуст' }}</p>
-        </section>
-      </section>
     </template>
   </div>
 </template>
@@ -1463,16 +1489,19 @@ function hueFor(name: string): number {
   color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
+.invite-result {flex-wrap:wrap;scroll-margin:20px}
+.invite-result code {user-select:all;color:var(--accent-2);font-size:17px}
 .wl-add {
+  flex-wrap:wrap;
   display: flex;
   align-items: center;
   gap: 8px;
   flex: 1 1 320px;
-  max-width: 430px;
+  max-width: 690px;
   min-width: 0;
 }
 .wl-add .text-input {
-  min-width: 0;
+  flex:1 1 155px;min-width: 130px;
 }
 .player-row { flex-wrap: wrap; }
 .player-open { border-color: var(--accent-2); }

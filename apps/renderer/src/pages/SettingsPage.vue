@@ -143,7 +143,7 @@ async function doLogout(): Promise<void> {
 
         <section class="card">
           <div class="card-head">
-            <span class="card-ico"><AuraIcon name="zap" :size="18" /></span>
+            <span class="card-ico"><AuraIcon name="flame" :size="18" /></span>
             <div>
               <h2>Java</h2>
               <p>

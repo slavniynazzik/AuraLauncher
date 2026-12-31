@@ -183,7 +183,12 @@ public class Smoke {
         later.allowed=Map.of("Player123",uid,"NewPlayer",UUID.randomUUID().toString());
         target.addProperty("name","NewPlayer");
         later.api("POST /v1/admin/invite",access,target);
-        if(!later.invites.containsKey("NewPlayer")) throw new AssertionError();
+        var previous=later.invites.get("NewPlayer");
+        later.admins=Set.copyOf(later.allowed.values());
+        later.api("POST /v1/admin/invite",access,target);
+        if(previous==null || later.invites.get("NewPlayer").code().equals(previous.code())) throw new AssertionError();
+        later.admins=Set.of(uid);
+        System.out.println("PASS admin invitation for a second operator and code rotation");
         later.api("POST /v1/admin/news",access,article);
         var persisted=new Api(root);
         if(!persisted.api("GET /v1/news","",b).toString().contains("**Сегодня**")) throw new AssertionError();

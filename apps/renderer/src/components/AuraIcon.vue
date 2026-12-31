@@ -49,7 +49,6 @@ const ICONS: Record<string, IconDef> = {
   server: { paths: ['M4 4h16v7H4z', 'M4 13h16v7H4z', 'M8 7.5h.01', 'M8 16.5h.01'] },
   folder: { paths: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z'] },
   shield: { paths: ['M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3z'] },
-  zap: { paths: ['M13 2 4 14h7l-1 8 9-12h-7l1-8z'] },
   alert: { paths: ['M12 3 2 20h20L12 3z', 'M12 9v5', 'M12 17.5h.01'] },
   cpu: { paths: ['M7 7h10v10H7z', 'M4 10h3', 'M4 14h3', 'M17 10h3', 'M17 14h3', 'M10 4v3', 'M14 4v3', 'M10 17v3', 'M14 17v3'] },
   logout: { paths: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', 'm16 17 5-5-5-5', 'M21 12H9'] },
@@ -77,7 +76,8 @@ const px = computed(() => (typeof props.size === 'number' ? `${props.size}px` : 
 </script>
 
 <template>
-  <svg
+  <img v-if="name === 'flame'" src="/flame.png" class="aura-icon" :style="{width:px,height:px,transform:'scale(1.25)'}" alt="" />
+  <svg v-else
     class="aura-icon"
     :width="px"
     :height="px"

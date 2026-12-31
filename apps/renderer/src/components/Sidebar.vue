@@ -51,18 +51,7 @@ function closeMenu(returnFocus = false): void {
 <template>
   <aside class="sidebar">
     <div class="logo" title="AuraLauncher">
-      <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
-        <defs>
-          <linearGradient id="logoGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stop-color="#FF9A72" />
-            <stop offset="0.55" stop-color="#F0555C" />
-            <stop offset="1" stop-color="#D93A6C" />
-          </linearGradient>
-        </defs>
-        <rect x="1" y="1" width="38" height="38" rx="13" fill="url(#logoGrad)" />
-        <rect x="1" y="1" width="38" height="38" rx="13" fill="none" stroke="rgba(255,255,255,0.28)" />
-        <path d="M22.6 8.2 11.4 22.6h6.9l-1.6 9.2 11.9-15.2h-6.9l.9-8.4z" fill="#FFF6EF" />
-      </svg>
+      <img src="/flame.png" width="46" height="46" alt="AuraLauncher" />
     </div>
 
     <nav class="nav" aria-label="Разделы">

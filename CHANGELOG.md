@@ -2,6 +2,12 @@
 
 Все заметные изменения AuraLauncher. Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.8.1] — 2026-12-31
+
+- Рубиновое пламя заменило молнию в интерфейсе, на значке приложения Windows и в установщике.
+- Раздел «Белый список и регистрация» теперь в начале админки. Кнопка «Добавить и выдать код» позволяет пригласить игрока без консоли. Код действует 15 минут.
+- AuraBridge 1.8.1 разрешает администратору выдать код другому незарегистрированному оператору. Уже зарегистрированный аккаунт сохраняется.
+
 ## [1.8.0] — 2026-12-31
 
 ### Моя сборка и Modrinth
@@ -56,6 +62,7 @@
 - Узкие Tauri-разрешения (capability только для окна `main`), блокировка навигации за пределы приложения.
 - Токены и сессия хранятся только в Rust-ядре; роль `admin` присваивает только бэкенд; все входные данные валидируются в Rust и zod.
 
+[1.8.1]: https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.8.1
 [1.8.0]: https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.8.0
 [1.7.0]: https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.7.0
 [1.4.0]: https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.4.0
