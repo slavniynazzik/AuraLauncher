@@ -21,7 +21,7 @@ use tauri::State;
 type Res<T> = Result<T, String>;
 const LIMIT: usize = 64 * 1024 * 1024;
 const API: &str = "https://api.modrinth.com/v2";
-const UA: &str = "slavniynazzik/AuraLauncher/1.8.2 (https://github.com/slavniynazzik/AuraLauncher)";
+const UA: &str = concat!("slavniynazzik/AuraLauncher/", env!("CARGO_PKG_VERSION"), " (https://github.com/slavniynazzik/AuraLauncher)");
 
 pub fn valid(path: &str) -> bool {
     let Some((dir, name)) = path.split_once('/') else {

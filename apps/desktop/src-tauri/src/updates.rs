@@ -9,7 +9,7 @@ const RELEASES: &str = "https://github.com/slavniynazzik/AuraLauncher/releases";
 const PUBLIC: &str = include_str!("../update-public.hex");
 const CHECKING: &str = "Проверка GitHub…";
 static STATUS: Mutex<String> = Mutex::new(String::new());
-static READY: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+static READY: Mutex<Option<(Version, Vec<u8>)>> = Mutex::new(None);
 
 #[derive(serde::Deserialize)]
 struct Release {
@@ -33,6 +33,7 @@ fn verify(r: &Release, public: &str) -> Option<Version> {
 async fn fetch(client: &reqwest::Client, path: &str, limit: usize) -> Option<Vec<u8>> {
     let mut response = client
         .get(format!("{RELEASES}/{path}"))
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .send()
         .await
         .ok()?
@@ -48,33 +49,40 @@ async fn fetch(client: &reqwest::Client, path: &str, limit: usize) -> Option<Vec
     Some(buf)
 }
 
-async fn check() -> Option<String> {
+fn newer(candidate: &Version, running: &Version, pending: Option<&Version>) -> bool {
+    candidate > running && pending.is_none_or(|v| candidate > v)
+}
+
+async fn check() -> Result<String, &'static str> {
     let client = reqwest::Client::builder()
         .https_only(true)
         .user_agent(concat!("AuraLauncher/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
         .build()
-        .ok()?;
-    let meta = fetch(&client, "latest/download/AuraLauncher-update.json", 4096).await?;
-    let r: Release = serde_json::from_slice(&meta).ok()?;
-    let v = verify(&r, PUBLIC)?;
-    if v <= Version::parse(APP_VERSION).ok()? {
-        return Some(format!("Версия {APP_VERSION} актуальна"));
+        .map_err(|_| "Ошибка сетевого клиента")?;
+    let meta = fetch(&client, "latest/download/AuraLauncher-update.json", 4096)
+        .await.ok_or("Не удалось получить сведения об обновлении с GitHub")?;
+    let r: Release = serde_json::from_slice(&meta).map_err(|_| "Некорректный манифест обновления")?;
+    let v = verify(&r, PUBLIC).ok_or("Недействительная подпись обновления")?;
+    let running = Version::parse(APP_VERSION).map_err(|_| "Некорректная версия лаунчера")?;
+    {
+        let pending = READY.lock().unwrap();
+        if !newer(&v, &running, pending.as_ref().map(|p| &p.0)) {
+            return Ok(format!("Версия {APP_VERSION} актуальна"));
+        }
     }
     let bytes = fetch(
         &client,
         &format!("download/v{v}/AuraLauncher-Windows-x64.exe"),
         64 * 1024 * 1024,
     )
-    .await?;
+    .await.ok_or("Не удалось скачать обновление с GitHub")?;
     if !bytes.starts_with(b"MZ") || hex::encode(Sha256::digest(&bytes)) != r.sha256 {
-        return None;
+        return Err("Контрольная сумма обновления не совпадает");
     }
-    *READY.lock().ok()? = Some(bytes);
-    Some(format!(
-        "Версия {v} загружена. Закройте лаунчер и откройте его снова."
-    ))
+    *READY.lock().unwrap() = Some((v, bytes));
+    Ok(String::new())
 }
 
 #[tauri::command]
@@ -85,14 +93,19 @@ pub fn update_status(refresh: bool) -> String {
     let mut status = STATUS.lock().unwrap();
     if (refresh || status.is_empty())
         && status.as_str() != CHECKING
-        && READY.lock().unwrap().is_none()
     {
         *status = CHECKING.into();
         tauri::async_runtime::spawn(async {
-            let result = check().await.unwrap_or_else(|| {
-                "Не удалось проверить обновление. Текущая версия сохранена.".into()
+            let result = check().await;
+            let ready = READY.lock().unwrap().as_ref().map(|(v, _)| {
+                format!("Версия {v} загружена. Закройте лаунчер и откройте его снова.")
             });
-            *STATUS.lock().unwrap() = result;
+            *STATUS.lock().unwrap() = match (result, ready) {
+                (Err(e), Some(note)) => format!("{e}. {note}"),
+                (Err(e), None) => format!("{e}. Текущая версия сохранена."),
+                (Ok(_), Some(note)) => note,
+                (Ok(note), None) => note,
+            };
         });
     }
     status.clone()
@@ -124,7 +137,7 @@ fn replace(exe: &Path, data: &[u8]) -> std::io::Result<()> {
 }
 
 pub fn install_on_exit() {
-    if let Some(data) = READY.lock().unwrap().take() {
+    if let Some((_, data)) = READY.lock().unwrap().take() {
         if let Ok(exe) = std::env::current_exe() {
             if replace(&exe, &data).is_err() {
                 let _ = fs::write(
@@ -140,6 +153,19 @@ pub fn install_on_exit() {
 mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+    #[test]
+    fn version_matches_build_and_never_downgrades() {
+        assert_eq!(APP_VERSION, env!("CARGO_PKG_VERSION"));
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["version"], APP_VERSION);
+        let installed = Version::new(1, 8, 2);
+        let next = Version::new(1, 8, 3);
+        assert!(!newer(&Version::new(1, 8, 1), &installed, None));
+        assert!(!newer(&installed, &installed, None));
+        assert!(newer(&next, &installed, None));
+        assert!(!newer(&next, &installed, Some(&next)));
+        assert!(newer(&Version::new(1, 8, 10), &installed, Some(&next)));
+    }
     #[test]
     fn signed_version_and_checksum_are_bound() {
         let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
@@ -159,6 +185,36 @@ mod tests {
         r.sha256 = "b".repeat(64);
         assert!(verify(&r, &public).is_none());
     }
+    #[tokio::test]
+    #[ignore = "uses the public GitHub release assets"]
+    async fn published_update_round_trip() {
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .user_agent("AuraLauncher/update-test")
+            .timeout(Duration::from_secs(120))
+            .build().unwrap();
+        let meta = fetch(&client, "latest/download/AuraLauncher-update.json", 4096).await.unwrap();
+        let release: Release = serde_json::from_slice(&meta).unwrap();
+        let version = verify(&release, PUBLIC).unwrap();
+        assert!(newer(&version, &Version::new(1, 8, 1), None));
+        let path = format!("download/v{version}/AuraLauncher-Windows-x64.exe");
+        let bytes = fetch(&client, &path, 64 * 1024 * 1024).await.unwrap();
+        assert!(bytes.starts_with(b"MZ"));
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), release.sha256);
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let exe = dir.join("launcher.exe");
+        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let old = fs::read(&exe).unwrap();
+        fs::write(exe.with_extension("previous.bak"), b"older").unwrap();
+        replace(&exe, &bytes).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), bytes);
+        assert_eq!(fs::read(exe.with_extension("previous.bak")).unwrap(), old);
+        assert!(!newer(&version, &version, None));
+        fs::remove_dir_all(dir).unwrap();
+        println!("Verified GitHub release {version}, signature, checksum and replacement");
+    }
+
     #[test]
     fn keeps_previous_build() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

@@ -7,7 +7,7 @@ use serde_json::Value;
 
 pub const APP_NAME: &str = "AuraLauncher";
 /// Kept in sync with the root package.json / Cargo.toml; used for UI and the launcher_version JVM property.
-pub const APP_VERSION: &str = "1.8.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_SERVER_VERSION: &str = "26.3";
 pub const DEFAULT_JAVA_MAJOR: u32 = 25;
 pub const MIN_MEMORY_MB: u32 = 1024;
