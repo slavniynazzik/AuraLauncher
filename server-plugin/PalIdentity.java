@@ -58,7 +58,7 @@ final class PalIdentity implements Api.Identity, Listener {
         return hash==null?null:stamp(hash);
     }
     private void register(UUID id,String name,String password,InetAddress ip) throws Exception {
-        if(!AccountUniqueIds.offline(name).equals(id) || password.length()<10 ||
+        if(!AccountUniqueIds.offline(name).equals(id) || password.length()<6 ||
             password.chars().anyMatch(Character::isWhitespace)) throw new SecurityException();
         var pal=pal();
         if(!registering.add(id)) throw new SecurityException();
@@ -98,6 +98,43 @@ final class PalIdentity implements Api.Identity, Listener {
         try { if(!verifier.verify(chars,hash)) throw new SecurityException(); }
         finally {Arrays.fill(chars,(char)0);}
         return stamp(hash);
+    }
+    public void reset(UUID id,String name,String next,String expected,String otp) throws Exception {
+        var pal=pal();
+        if(!registering.add(id)) throw new SecurityException();
+        try {
+            Object enabled=await(PalLogin.secondFactor(pal,id));
+            if(!Boolean.FALSE.equals(enabled)) {
+                if(!Boolean.TRUE.equals(enabled) || !otp.matches("[0-9]{6}"))
+                    throw new Api.Conflict("Нужен код 2FA PAL. Запросите новый код сброса.");
+                var getter=pal.getClass().getDeclaredMethod("getTwoFactorService");
+                getter.setAccessible(true);
+                Object service=getter.invoke(pal);
+                Method check=service.getClass().getDeclaredMethod("verifyTotp",UUID.class,String.class);
+                check.setAccessible(true);
+                if(!Boolean.TRUE.equals(await((CompletionStage<?>)check.invoke(service,id,otp))))
+                    throw new Api.Conflict("Неверный код 2FA PAL. Запросите новый код сброса.");
+            }
+            var auth=pal.getAuthService();
+            var field=auth.getClass().getDeclaredField("hasher");
+            field.setAccessible(true);
+            var hasher=(PasswordHasher)field.get(auth);
+            char[] chars=next.toCharArray();
+            PasswordHash hash;
+            try { hash=hasher.hash(chars); } finally { Arrays.fill(chars,(char)0); }
+            if(!expected.equals(version(id,name))) throw new SecurityException();
+            var storage=pal.getStorageService();
+            Method save=storage.getClass().getDeclaredMethod("savePasswordHash",UUID.class,PasswordHash.class);
+            save.setAccessible(true);
+            boolean valid=Bukkit.getScheduler().callSyncMethod(plugin,()-> {
+                var player=Bukkit.getOfflinePlayer(id);
+                return player.isWhitelisted() && !player.isBanned()
+                    && !player.isOnline() && name.equals(player.getName());
+            }).get(6,TimeUnit.SECONDS);
+            if(!valid)throw new Api.Conflict("Игрок должен быть вне игры, без бана");
+            await(pal.getSessionService().invalidateAsync(id));
+            await((CompletionStage<?>)save.invoke(storage,id,hash));
+        } finally { registering.remove(id); }
     }
     public void change(UUID id,String name,String old,String next,InetAddress ip) throws Exception {
         var pal=pal();

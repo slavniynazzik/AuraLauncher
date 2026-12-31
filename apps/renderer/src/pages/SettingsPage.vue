@@ -222,9 +222,9 @@ async function doLogout(): Promise<void> {
             <details v-if="state.mode !== 'demo'" class="pal-password">
               <summary>Сменить пароль AuraLauncher и PAL</summary>
               <form @submit.prevent="changePassword">
-                <p>От 10 до 128 символов без пробелов. После смены войдите заново.</p>
+                <p>От 6 до 128 символов без пробелов. После смены войдите заново.</p>
                 <input v-model="credentials.current" class="aura-input" type="password" autocomplete="current-password" placeholder="Текущий пароль PAL" required maxlength="128" />
-                <input v-model="credentials.next" class="aura-input" type="password" autocomplete="new-password" placeholder="Новый пароль" required minlength="10" maxlength="128" />
+                <input v-model="credentials.next" class="aura-input" type="password" autocomplete="new-password" placeholder="Новый пароль" required minlength="6" maxlength="128" />
                 <input v-model="credentials.confirm" class="aura-input" type="password" autocomplete="new-password" placeholder="Повторите новый пароль" required maxlength="128" />
                 <span v-if="credentials.error" role="alert">{{ credentials.error }}</span>
                 <button class="ghost-btn" type="submit" :disabled="credentials.pending">{{ credentials.pending ? 'Сохраняем…' : 'Сменить пароль' }}</button>

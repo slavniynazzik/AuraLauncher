@@ -9,9 +9,11 @@ public final class PalCompatibility {
     public static void main(String[] args) throws Exception {
         String base="com.bitaspire.pal.";
         Class.forName(base+"StorageServiceImpl").getDeclaredMethod("findPasswordHash",UUID.class);
+        Class.forName(base+"StorageServiceImpl").getDeclaredMethod("savePasswordHash",UUID.class,PasswordHash.class);
         Class.forName(base+"AuthServiceImpl").getDeclaredField("hasher");
         Class.forName(base+"PALPlugin",false,PalCompatibility.class.getClassLoader()).getDeclaredMethod("getTwoFactorService");
         Class.forName(base+"TwoFactorServiceImpl").getDeclaredMethod("isEnabled",UUID.class);
+        Class.forName(base+"TwoFactorServiceImpl").getDeclaredMethod("verifyTotp",UUID.class,String.class);
         String n="AuraTest";
         UUID id=AccountUniqueIds.offline(n);
         if(!UUID.nameUUIDFromBytes(("OfflinePlayer:"+n).getBytes(java.nio.charset.StandardCharsets.UTF_8)).equals(id))

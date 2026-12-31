@@ -5,9 +5,9 @@ import { cleanError, state } from '../app/store';
 
 const props = defineProps<{ name: string; uuid: string }>();
 defineEmits(['close']);
-type Action = 'stats' | 'ban' | 'unban' | 'grant';
+type Action = 'stats' | 'ban' | 'unban' | 'grant' | 'reset';
 interface Info {
-  online: boolean; admin: boolean; banned: boolean; expires: number; linked: boolean;
+  resetCode?:string; online: boolean; admin: boolean; banned: boolean; expires: number; linked: boolean;
   minutes: number; kills: number; mobs: number; deaths: number; lastSeen: number; firstPlayed: number;
 }
 const info = ref<Info | null>(null);
@@ -15,6 +15,12 @@ const view = ref<Action | ''>('');
 const busy = ref(false);
 const error = ref('');
 const notice = ref('');
+const code=ref('');
+const copied=ref(false);
+async function copyReset(){
+  try{await navigator.clipboard.writeText(code.value);copied.value=true;}
+  catch{error.value='Выделите код и нажмите Ctrl+C';}
+}
 const amount = ref('1');
 const unit = ref('hours');
 const confirmation = ref('');
@@ -28,23 +34,28 @@ function date(value: number) {
   return value ? new Date(value).toLocaleString('ru-RU', {dateStyle:'short',timeStyle:'short'}) : 'Не заходил';
 }
 function select(action: Action | '') {
-  view.value = action;
+  code.value='';copied.value=false;view.value = action;
   notice.value = error.value = confirmation.value = '';
 }
 async function request(action: Action) {
   if (busy.value) return;
   if (state.mode !== 'http') { error.value='Для управления игроками подключитесь к серверу'; return; }
   if (action === 'ban' && !valid.value) return;
-  if (action === 'grant' && confirmation.value !== props.name) return;
+  if ((action === 'grant'||action === 'reset') && confirmation.value !== props.name) return;
   busy.value = true;
   error.value = notice.value = '';
   try {
     const payload = { action, name:props.name, uuid:props.uuid,
       ...(action === 'ban' ? {minutes:minutes.value} : {}),
-      ...(action === 'grant' ? {confirmation:confirmation.value} : {}) };
+      ...(action === 'grant'||action === 'reset' ? {confirmation:confirmation.value} : {}) };
     info.value = await invoke<Info>('admin_player', {payload});
     if (action !== 'stats') {
       select('');
+      if(action==='reset'){
+        code.value=info.value.resetCode || '';
+        delete info.value.resetCode;
+        return;
+      }
       notice.value = action === 'grant' ? 'Права выданы. Игроку нужно заново войти в лаунчер.' :
         action === 'ban' ? 'Бан применён' : 'Бан снят';
     }
@@ -68,6 +79,15 @@ onMounted(() => request('stats'));
         <button v-if="info.banned" type="button" :disabled="busy" @click="select('unban')">Разбанить</button>
         <button v-else type="button" :disabled="busy || protectedPlayer" @click="select('ban')">Забанить</button>
         <button type="button" :disabled="busy || info.banned || protectedPlayer || !info.linked" @click="select('grant')">Выдать права администратора</button>
+        <button type="button" :disabled="busy || uuid===state.profile?.uuid || info.online || info.banned" @click="select('reset')">Сбросить пароль</button>
+      </div>
+      <small v-if="info.online && !protectedPlayer">Для сброса пароля игрок должен выйти из игры.</small>
+      <div v-if="code" class="line">
+        <strong>Код для {{ name }} на 15 минут</strong>
+        <code style="user-select:all">{{ code }}</code>
+        <button type="button" @click="copyReset">{{ copied?'Скопировано':'Копировать' }}</button>
+        <button type="button" @click="select('')">Скрыть</button>
+        <small>Передайте код лично владельцу. В разделе «Регистрация» он вводит ник, новый пароль и этот код. При включённой 2FA игрок сам вводит код из приложения.</small>
       </div>
       <small v-if="!info.linked && !info.admin">Для выдачи прав игрок должен сначала войти в AuraLauncher с паролем PAL.</small>
       <div v-if="view==='stats'" class="metrics">
@@ -92,14 +112,19 @@ onMounted(() => request('stats'));
           <small v-else>{{ unit==='forever' ? 'До ручной разблокировки' : 'До ' + date(Date.now()+minutes*60000) }} · Игрок будет отключён.</small>
         </template>
         <strong v-else-if="view==='unban'">Снять бан с {{ name }}?</strong>
+        <template v-else-if="view==='reset'">
+          <strong>Выдать код сброса пароля PAL для {{ name }}?</strong>
+          <span>Проверьте личность владельца. Если включена 2FA, игроку понадобится код из приложения. Старый пароль останется действительным до использования кода. Введите ник для подтверждения.</span>
+          <input v-model="confirmation" :placeholder="name" autocomplete="off" aria-label="Подтвердите ник для сброса" />
+        </template>
         <template v-else>
           <strong>Выдать {{ name }} права оператора Paper и доступ к админке Aura?</strong>
           <span>Игрок сможет выполнять команды оператора и выдавать права другим. Введите ник для подтверждения.</span>
           <input v-model="confirmation" :placeholder="name" aria-label="Ник для подтверждения" autocomplete="off" />
         </template>
         <div class="line">
-          <button type="submit" class="confirm" :disabled="busy || (view==='ban' && !valid) || (view==='grant' && confirmation!==name)">
-            {{ view==='grant' ? 'Выдать права' : view==='ban' ? 'Подтвердить бан' : 'Снять бан' }}
+          <button type="submit" class="confirm" :disabled="busy || (view==='ban' && !valid) || ((view==='grant'||view==='reset') && confirmation!==name)">
+            {{ view==='reset' ? 'Выдать код сброса' : view==='grant' ? 'Выдать права' : view==='ban' ? 'Подтвердить бан' : 'Снять бан' }}
           </button>
           <button type="button" :disabled="busy" @click="select('')">Отмена</button>
         </div>

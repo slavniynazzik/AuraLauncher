@@ -4,7 +4,7 @@ import AuraIcon from './AuraIcon.vue';
 import HeroArt from './HeroArt.vue';
 import { isBusy, play, refreshServer, state, stopGame, submitLogin, submitRegister } from '../app/store';
 
-const form = reactive({ login: '', password: '', confirm: '', invite: '' });
+const form = reactive({ login: '', password: '', confirm: '', invite: '', otp: '' });
 const authMode = ref<'login' | 'register'>('login');
 const confirmError = ref('');
 const loginTab = ref<HTMLButtonElement | null>(null);
@@ -98,7 +98,10 @@ async function onLogin(): Promise<void> {
       confirmError.value = 'Пароли не совпадают';
       return;
     }
-    const created = await submitRegister(form.login, form.password, form.invite.trim());
+    const code=form.invite.trim();
+    const otp=form.otp.trim();
+    form.otp='';
+    const created = await submitRegister(form.login, form.password, code.startsWith('R-') && otp ? code+'.'+otp : code);
     if (created) {
       form.invite = '';
       form.password = '';
@@ -190,14 +193,14 @@ async function onLogin(): Promise<void> {
           </span>
           <span v-if="state.mode === 'demo'" class="chip">Демо-режим</span>
         </div>
-        <h1 class="title">{{ authMode === 'login' ? 'Добро пожаловать' : 'Создать аккаунт' }}</h1>
+        <h1 class="title">{{ authMode === 'login' ? 'Добро пожаловать' : 'Подтвердить' }}</h1>
         <p class="desc desc--login">
           {{
             state.mode === 'demo'
               ? 'Войдите в демо-аккаунт или создайте новый.'
               : authMode === 'login'
                 ? 'Введите ник и пароль PAL. Для автовхода на сервер нажмите «Играть».'
-                : 'Уже играли на сервере? Введите пароль PAL. Для нового аккаунта придумайте пароль от 10 символов без пробелов.'
+                : 'Введите пароль PAL. Для нового аккаунта или сброса по коду задайте новый пароль от 6 символов без пробелов.'
           }}
         </p>
 
@@ -270,7 +273,10 @@ async function onLogin(): Promise<void> {
           />
           <v-text-field v-if="authMode === 'register' && state.settings?.apiBaseUrl === 'https://1.msk.game.apexnodes.xyz:24388'"
             v-model="form.invite" class="aura-input login-field" outlined dense hide-details="auto"
-            placeholder="Код от администратора" aria-label="Код приглашения" autocomplete="one-time-code" :disabled="state.loginPending" />
+            placeholder="Код от администратора" aria-label="Код приглашения или сброса" autocomplete="one-time-code" :disabled="state.loginPending" />
+          <v-text-field v-if="authMode==='register' && form.invite.trim().startsWith('R-')" v-model="form.otp"
+            class="aura-input login-field" outlined dense hide-details="auto" type="password" inputmode="numeric"
+            maxlength="6" placeholder="Код 2FA PAL, если включена" aria-label="Код 2FA PAL" autocomplete="one-time-code" :disabled="state.loginPending" />
           <button class="play-btn login-btn" type="submit" :disabled="state.loginPending">
             <span class="play-ico">
               <AuraIcon :name="state.loginPending ? 'refresh' : authMode === 'login' ? 'play' : 'check'" :size="18" :class="{ spin: state.loginPending }" />

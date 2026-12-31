@@ -1,6 +1,6 @@
 {
   "name": "auralauncher",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "private": true,
   "description": "AuraLauncher — лаунчер для Minecraft-сервера AuraCraft",
   "packageManager": "pnpm@10.33.0",

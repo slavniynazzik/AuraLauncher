@@ -91,9 +91,9 @@ pub async fn auth_register(state: State<'_, SharedState>, payload: Value) -> Res
 #[tauri::command]
 pub async fn auth_password(state: State<'_, SharedState>, password: String, next: String) -> Result<(), String> {
     let session = state.session().ok_or_else(|| "Требуется авторизация".to_string())?;
-    if next.encode_utf16().count() < 10 || next.encode_utf16().count() > 128 ||
+    if next.encode_utf16().count() < 6 || next.encode_utf16().count() > 128 ||
         next.chars().any(char::is_whitespace) || password == next {
-        return Err("Выберите другой пароль от 10 до 128 символов без пробелов".into());
+        return Err("Выберите другой пароль от 6 до 128 символов без пробелов".into());
     }
     state.backend().change_password(&session.access_token, &password, &next)
         .await.map_err(|error| error.message)
@@ -188,7 +188,7 @@ async fn admin_context(state: &AppState) -> Result<(Session, Arc<dyn BackendApi>
 #[tauri::command]
 pub async fn admin_player(state: State<'_, SharedState>, payload: Value) -> Result<Value, String> {
     let (session, backend) = admin_context(&state).await?;
-    if !matches!(payload["action"].as_str(), Some("stats" | "ban" | "unban" | "grant")) {
+    if !matches!(payload["action"].as_str(), Some("stats" | "ban" | "unban" | "grant" | "reset")) {
         return Err("Неизвестное действие".into());
     }
     backend.admin_player(&session.access_token, &payload).await.map_err(|e| e.message)

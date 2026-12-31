@@ -65,6 +65,7 @@ final class Api {
     record PlayerRequest(String action,String name,String uuid,int minutes) {
         Date expiration(long now) {return minutes==0?null:new Date(now+minutes*60000L);}
         void checkTarget(boolean operator,boolean banned,boolean linked) {
+            if(action.equals("reset") && banned) throw new Conflict("Нельзя сбросить пароль заблокированного игрока");
             if(action.equals("ban") && (operator || banned))
                 throw new Conflict(operator?"Оператора нельзя забанить из лаунчера":"Игрок уже забанен");
             if(action.equals("unban") && !banned) throw new Conflict("У игрока нет активного бана");
@@ -86,7 +87,7 @@ final class Api {
                 minutes=value.getAsInt();
                 if(minutes>5256000) throw new IllegalArgumentException();
             }
-            case "grant" -> {
+            case "grant","reset" -> {
                 if(!name.equals(field(body,"confirmation"))) throw new Conflict("Подтвердите ник игрока");
             }
             case "stats","unban" -> {}
@@ -102,6 +103,7 @@ final class Api {
     synchronized void revoke(String name) {
         sessions.values().removeIf(s->s.name.equals(name));
         tickets.values().removeIf(t->t.name.equals(name));
+        recoveries.remove(name);
         invites.remove(name);
     }
     static final class Conflict extends RuntimeException {
@@ -122,10 +124,24 @@ final class Api {
     final ThreadPoolExecutor pool = new ThreadPoolExecutor(4,4,0,TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(48), new ThreadPoolExecutor.AbortPolicy());
     HttpsServer http;
+    record Recovery(String uuid,String issuer,String version,String code,long expires) {}
+    final Map<String,Recovery> recoveries=new ConcurrentHashMap<>();
+    synchronized String recovery(String token,PlayerRequest target,String version) throws Exception {
+        requireAdmin(token);
+        var issuer=read(sessions.get(token).name).uuid;
+        var id=target.uuid;
+        if(!"reset".equals(target.action) || version==null || !id.equals(allowed.get(target.name))
+            || issuer.equals(id) || busy.contains(target.name)) throw new SecurityException();
+        String code="R-"+random().substring(0,16);
+        invites.remove(target.name);
+        recoveries.put(target.name,new Recovery(id,issuer,version,code,System.currentTimeMillis()+900000));
+        return code;
+    }
     record Invite(String code, long expires) {}
     interface Identity {
         String version(UUID id,String name) throws Exception;
         String verify(UUID id,String name,String password,InetAddress ip,boolean create) throws Exception;
+        void reset(UUID id,String name,String next,String expected,String otp) throws Exception;
         void change(UUID id,String name,String password,String next,InetAddress ip) throws Exception;
     }
     Identity identity;
@@ -191,6 +207,7 @@ final class Api {
         if(!name.matches("[a-zA-Z0-9_]{3,16}") || !allowed.containsKey(name) || Files.exists(path(name)))
             return "Проверьте регистр ника, белый список и наличие аккаунта.";
         String code=random().substring(0,16);
+        recoveries.remove(name);
         invites.put(name,new Invite(code,System.currentTimeMillis()+900000));
         return name+" — "+code+" (15 мин)";
     }
@@ -230,11 +247,20 @@ final class Api {
         try {
             Account old=Files.exists(path(n))?read(n):null;
             boolean registration=route.equals("POST /v1/auth/register");
+            Recovery reset=null;
+            String[] proof=field(body,"invite").split("[.]",2);
             if(registration) {
-                if(pass.length()<10) throw new IllegalArgumentException();
+                if(pass.chars().anyMatch(Character::isWhitespace) || pass.length()<6) throw new IllegalArgumentException();
                 synchronized(this) {
                     Invite i=invites.get(n);
-                    if(old!=null || i==null || i.expires<System.currentTimeMillis() || !i.code.equals(field(body,"invite")))
+                    Recovery r=recoveries.get(n);
+                    if(r!=null && r.code.equals(proof[0])) {
+                        if(r.expires<=System.currentTimeMillis() || !uuid.equals(r.uuid) || uuid.equals(r.issuer)
+                            || !admins.contains(r.issuer) || (old!=null && (!old.uuid.equals(uuid)||!old.name.equals(n))))
+                            throw new SecurityException();
+                        recoveries.remove(n);
+                        reset=r;
+                    } else if(old!=null || i==null || i.expires<System.currentTimeMillis() || !i.code.equals(field(body,"invite")))
                         throw new SecurityException();
                 }
             } else if(old==null || !old.name.equals(n) || !old.uuid.equals(uuid)) throw new SecurityException();
@@ -244,11 +270,15 @@ final class Api {
                 if(!MessageDigest.isEqual(derive(pass,old.salt),Base64.getDecoder().decode(old.hash))) throw new SecurityException();
                 create=true;
             }
-            String version=identity.verify(id,n,pass,ip,create);
+            if(reset!=null) {
+                identity.reset(id,n,pass,reset.version,proof.length==2?proof[1]:"");
+                revoke(n);
+            }
+            String version=identity.verify(id,n,pass,ip,create && reset==null);
             if(version==null) throw new SecurityException();
             synchronized(this) {
                 if(!uuid.equals(allowed.get(n))) throw new SecurityException();
-                Account profile=registration?new Account(n,uuid,null,null,"","classic"):read(n);
+                Account profile=old==null?new Account(n,uuid,null,null,"","classic"):read(n);
                 if(registration || profile.hash!=null) {
                     profile=new Account(n,uuid,null,null,profile.skinUrl,profile.skinModel);
                     write(profile);
@@ -262,13 +292,14 @@ final class Api {
         Session s=sessions.get(token);
         if(s==null || s.expires-82800000L<=System.currentTimeMillis()) throw new SecurityException();
         String next=field(body,"newPassword"), old=field(body,"password");
-        if(next.length()<10 || next.length()>128 || next.equals(old) || next.chars().anyMatch(Character::isWhitespace))
-            throw new Conflict("Выберите другой пароль от 10 до 128 символов без пробелов");
+        if(next.length()<6 || next.length()>128 || next.equals(old) || next.chars().anyMatch(Character::isWhitespace))
+            throw new Conflict("Выберите другой пароль от 6 до 128 символов без пробелов");
         if(!busy.add(s.name)) throw new SecurityException();
         try {
             checkVersion(s);
             UUID id=UUID.fromString(read(s.name).uuid);
             identity.change(id,s.name,old,next,ip);
+            recoveries.remove(s.name);
             sessions.values().removeIf(v->v.name.equals(s.name));
             tickets.values().removeIf(t->t.name.equals(s.name));
             return Map.of("changed",true);
@@ -465,7 +496,16 @@ final class Api {
                     if(request.action.equals("grant") && (!linked(request) ||
                         identity.version(UUID.fromString(request.uuid),request.name)==null))
                         throw new Conflict("Сначала игрок должен войти в AuraLauncher с паролем PAL");
-                    try { result=playerAction.apply(token,request); }
+                    try {
+                        result=playerAction.apply(token,request);
+                        if(request.action.equals("reset")) {
+                            String current=identity.version(UUID.fromString(request.uuid),request.name);
+                            if(current==null)throw new Conflict("Аккаунт PAL ещё не создан. Выдайте код регистрации.");
+                            var response=JSON.toJsonTree(result).getAsJsonObject();
+                            response.addProperty("resetCode",recovery(token,request,current));
+                            result=response;
+                        }
+                    }
                     catch(ExecutionException e) {
                         if(e.getCause() instanceof Conflict conflict) throw conflict;
                         if(e.getCause() instanceof SecurityException denied) throw denied;
@@ -496,7 +536,7 @@ final class Api {
             catch(UnsupportedOperationException e) {status=501;result=Map.of("message","Операция недоступна");}
             catch(IllegalArgumentException | JsonParseException e) {status=400;result=Map.of("message",
                 x.getRequestURI().getPath().endsWith("/client-files")?"Проверьте имя и формат архива JAR/ZIP до 32 МБ":
-                x.getRequestURI().getPath().endsWith("/register")?"Проверьте данные. Для регистрации нужен пароль от 10 символов":"Проверьте поля запроса");}
+                x.getRequestURI().getPath().endsWith("/register")?"Проверьте данные. Для регистрации нужен пароль от 6 символов":"Проверьте поля запроса");}
             catch(ReflectiveOperationException | TimeoutException | ExecutionException e) {
                 diagnostic.accept("PAL or service error: "+e.getClass().getSimpleName());
                 status=503;result=Map.of("message","Сервис временно недоступен. Повторите позже");

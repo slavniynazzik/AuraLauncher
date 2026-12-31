@@ -8,17 +8,17 @@
 
 **AuraLauncher** — лаунчер сервера AuraCraft для Windows x64. Он готовит Minecraft 26.3 с Fabric, загружает моды и ресурспаки и добавляет AuraCraft в список серверов. На главной видны новости, онлайн и игровая статистика.
 
-**[Установщик Windows x64](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.8.1/AuraLauncher_1.8.1_x64-setup.exe)** · [Portable ZIP](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.8.1/AuraLauncher-1.8.1-x64-portable.zip) · [Релиз 1.8.1](https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.8.1) · [История изменений](CHANGELOG.md)
+**[Установщик Windows x64](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.8.2/AuraLauncher_1.8.2_x64-setup.exe)** · [Portable ZIP](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.8.2/AuraLauncher-1.8.2-x64-portable.zip) · [Релиз 1.8.2](https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.8.2) · [История изменений](CHANGELOG.md)
 
 ## Установка
 
 1. Запустите установщик или распакуйте ZIP в отдельную папку. Запустите `aura-launcher.exe`, оставив рядом `WebView2Loader.dll`.
-2. Войдите с паролем PAL в связанный аккаунт или попросите администратора добавить ваш ник в белый список и выдать код. Код действует 15 минут. Для регистрации нужен пароль от 10 до 128 символов.
+2. Войдите с паролем PAL в связанный аккаунт или попросите администратора добавить ваш ник в белый список и выдать код. Код действует 15 минут. Для регистрации нужен пароль от 6 до 128 символов.
 3. Нажмите **Играть**. Лаунчер проверит файлы сборки, при необходимости загрузит Java 25 и подключится к AuraCraft.
 
 Если после перезапуска сервера появилась форма входа, используйте прежние ник и пароль. Новый код не нужен. При недоступности API проверьте состояние сервера у администратора. Журнал запуска находится в разделе загрузок.
 
-## Моя сборка · 1.8.1
+## Моя сборка · 1.8.2
 
 В боковой панели нажмите на куб. Во вкладке «Мои файлы» можно включить необязательные компоненты, добавить свои JAR или ZIP до 64 МиБ, временно отключить файл или убрать его в папку `.aura-removed` экземпляра. Выбор сохраняется на этом компьютере. Обязательные серверные файлы заблокированы от изменений в меню.
 
@@ -45,9 +45,11 @@
 
 ## Сервер AuraBridge
 
+Для восстановления доступа выберите игрока в белом списке и нажмите «Сбросить пароль». Код действует 15 минут. Владелец вводит его на вкладке «Регистрация» вместе с новым паролем и, если включена 2FA, кодом из приложения.
+
 Чтобы пригласить игрока, откройте «Админ-панель → Белый список и регистрация», введите ник и нажмите «Добавить и выдать код». Скопируйте одноразовый код и передайте его лично владельцу ника. Срок действия — 15 минут.
 
-Игрокам нужен только лаунчер. Для работы админки требуется [AuraBridge 1.8.1](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.8.1/AuraBridge-1.8.1.jar) на Paper 26.3 с Java 25. Требуется установленный PAL 0.1.3. [Инструкция для администратора](server-plugin/README.md) описывает HTTPS, регистрацию и интеграцию с PAL 0.1.3.
+Игрокам нужен только лаунчер. Для работы админки требуется [AuraBridge 1.8.3](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.8.2/AuraBridge-1.8.3.jar) на Paper 26.3 с Java 25. Требуется установленный PAL 0.1.3. [Инструкция для администратора](server-plugin/README.md) описывает HTTPS, регистрацию и интеграцию с PAL 0.1.3.
 
 Лаунчер поставляется с публичным сертификатом AuraCraft. Для своего сервера замените адреса и сертификат при сборке. Закрытый ключ и пароль должны оставаться на сервере.
 
@@ -99,7 +101,7 @@ pnpm test           # Vitest: zod-схемы и адаптер AuraBridge
 cargo test --workspace   # Rust-тесты (крейты + ядро лаунчера)
 ```
 
-`pnpm build` / `pnpm package` кладут установщик в `target/x86_64-pc-windows-msvc/release/bundle/nsis/AuraLauncher_1.8.1_x64-setup.exe` (при сборке через портативный `cargo-xwin`; при нативном тулчейне — `target/release/bundle/nsis/`).
+`pnpm build` / `pnpm package` кладут установщик в `target/x86_64-pc-windows-msvc/release/bundle/nsis/AuraLauncher_1.8.2_x64-setup.exe` (при сборке через портативный `cargo-xwin`; при нативном тулчейне — `target/release/bundle/nsis/`).
 
 Если `cargo-xwin` используется в окружении без MSVC, тесты собираются командой `cargo xwin test --workspace --no-run --target x86_64-pc-windows-msvc`; готовые test-exe из `target/x86_64-pc-windows-msvc/debug/` запускаются напрямую (запуск через wine-раннер cargo-xwin на Windows не работает).
 

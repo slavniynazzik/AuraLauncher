@@ -50,6 +50,11 @@ public class Smoke {
                 if(!p.equals(password)) throw new SecurityException();
                 return password;
             }
+            public void reset(UUID id,String n,String next,String expected,String otp) {
+                if(!"123456".equals(otp))throw new SecurityException();
+                if(!expected.equals(password))throw new SecurityException();
+                password=next;
+            }
             public void change(UUID id,String n,String p,String next,java.net.InetAddress address){
                 verify(id,n,p,address,false);
                 password=next;
@@ -62,6 +67,11 @@ public class Smoke {
         b.addProperty("login","Player123"); b.addProperty("password",Api.random());
         denied(()->api.auth("POST /v1/auth/register",b,authIp));
         b.addProperty("invite",code);
+        b.addProperty("password","Ab3xY");
+        try {api.auth("POST /v1/auth/register",b,authIp);throw new AssertionError();}
+        catch(IllegalArgumentException expected) {}
+        fake.password="Ab3xY7";
+        b.addProperty("password",fake.password);
         api.auth("POST /v1/auth/register",b,authIp);
         denied(()->api.auth("POST /v1/auth/register",b,authIp));
         if(Files.readString(api.path("Player123")).contains(Api.field(b,"password"))) throw new AssertionError();
@@ -224,7 +234,10 @@ public class Smoke {
         var creds=b.deepCopy();
         var login=Api.JSON.toJsonTree(later.auth("POST /v1/auth/login",creds,authIp)).getAsJsonObject();
         String key=Api.field(login,"accessToken");
-        creds.addProperty("newPassword",Api.random());
+        creds.addProperty("newPassword","Y7x3b");
+        try {later.changePassword(key,creds,authIp);throw new AssertionError();}
+        catch(Api.Conflict expected) {}
+        creds.addProperty("newPassword","Y7x3bA");
         later.changePassword(key,creds,authIp);
         denied(()->later.ticket(key,authIp));
         denied(()->later.auth("POST /v1/auth/login",b,authIp));
@@ -273,6 +286,34 @@ public class Smoke {
         if(!Files.exists(root.resolve("AuraClient/required/mods/Upload.jar")))throw new AssertionError();
         pack.change("mods/Upload.jar",null);
         System.out.println("PASS AuraClient scan, required/optional, legacy mode, duplicates, admin upload and removal");
+        var recoveryApi=new Api(root);
+        recoveryApi.identity=fake;
+        fake.password="Before1";
+        String adminId=UUID.randomUUID().toString();
+        recoveryApi.allowed=Map.of("Player123",uid,"AdminTest",adminId);
+        recoveryApi.admins=Set.of(adminId,uid);
+        recoveryApi.write(new Api.Account("AdminTest",adminId,null,null,"","classic"));
+        recoveryApi.sessions.put("testAdmin",new Api.Session("AdminTest","unused",System.currentTimeMillis()+86400000L,fake.password));
+        var targetReset=new Api.PlayerRequest("reset","Player123",uid,0);
+        targetReset.checkTarget(true,false,true);
+        denied(()->recoveryApi.recovery("testAdmin",new Api.PlayerRequest("reset","AdminTest",adminId,0),fake.password));
+        try {targetReset.checkTarget(true,true,true);throw new AssertionError();}catch(Api.Conflict expected){}
+        denied(()->recoveryApi.recovery("unknown",targetReset,fake.password));
+        String firstCode=recoveryApi.recovery("testAdmin",targetReset,fake.password);
+        String secondCode=recoveryApi.recovery("testAdmin",targetReset,fake.password);
+        var recover=b.deepCopy();
+        recover.addProperty("login","Player123");
+        recover.addProperty("password","After2");
+        recover.addProperty("invite",firstCode);
+        denied(()->recoveryApi.auth("POST /v1/auth/register",recover,authIp));
+        recover.addProperty("invite",secondCode+".000000");
+        denied(()->recoveryApi.auth("POST /v1/auth/register",recover,authIp));
+        if(!"Before1".equals(fake.password))throw new AssertionError();
+        recover.addProperty("invite",recoveryApi.recovery("testAdmin",targetReset,fake.password)+".123456");
+        recoveryApi.auth("POST /v1/auth/register",recover,authIp);
+        if(!"After2".equals(fake.password))throw new AssertionError();
+        denied(()->recoveryApi.auth("POST /v1/auth/register",recover,authIp));
+        System.out.println("PASS recovery permissions, rotation, single use and PAL update");
         System.out.println("PASS registration, replay rejection, persistence, invalid password, refresh, ACL, logout");
     }
 }

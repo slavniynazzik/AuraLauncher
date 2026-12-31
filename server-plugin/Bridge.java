@@ -76,6 +76,7 @@ public final class Bridge extends JavaPlugin {
         var bans=Bukkit.getBanList(io.papermc.paper.ban.BanListType.PROFILE);
         var profile=target.getPlayerProfile();
         boolean linked=api.linked(request);
+        if(request.action().equals("reset") && target.isOnline()) throw new Api.Conflict("Игрок должен выйти из игры");
         request.checkTarget(target.isOp(),bans.isBanned(profile),linked);
         var result=new LinkedHashMap<String,Object>();
         if(target.isOnline() || target.hasPlayedBefore()) {
