@@ -4,3 +4,5 @@
 *.p12
 *.pass
 /accounts/
+
+/build19/

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ManifestManager from '../components/ManifestManager.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import {
   MAX_CLIENT_FILE_UPLOAD_BYTES,
@@ -530,6 +531,7 @@ function hueFor(name: string): number {
           <span>{{ state.adminFilesError }}</span>
         </div>
 
+        <ManifestManager v-if="!serverView"/>
         <div class="files-grid" :class="{ expanded: serverView }">
           <section v-show="!serverView" class="card">
             <div class="card-head">

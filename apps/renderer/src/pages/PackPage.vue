@@ -7,7 +7,53 @@ import { translateLines, requestRussian } from '../app/translate';
 import MarkdownText from '../components/MarkdownText.vue';
 import AuraIcon from '../components/AuraIcon.vue';
 
-type Entry = { path:string; size:number; optional?:boolean; enabled?:boolean };
+import {account,mod,browse,diagnostics} from '../app/library'
+import CachedImage from '../components/CachedImage.vue'
+import ManifestManager from '../components/ManifestManager.vue'
+const categories:Record<string,string[][]>={
+ mod:[['optimization','Оптимизация'],['utility','Утилиты'],['decoration','Декор'],['adventure','Приключения'],['library','Библиотеки'],['worldgen','Генерация мира'],['technology','Технологии']],
+ resourcepack:[['16x','16×'],['32x','32×'],['64x','64×'],['128x','128×'],['gui','Интерфейс'],['realistic','Реализм']],
+ shader:[['potato','Слабые ПК'],['low','Низкие'],['medium','Средние'],['high','Высокие'],['shadows','Тени'],['reflections','Отражения']]
+}
+const recommendations=ref<Record<string,string>>({})
+const kind=ref('mod'),openSource=ref(false),stars=ref<string[]>([]),favorites=ref(false)
+const kinds=[['mod','Моды'],['resourcepack','Ресурспаки'],['shader','Шейдеры']]
+const sections=['Описание','Галерея','Версии','Изменения','Зависимости']
+const pane=ref(0),full=ref(false),versions=ref<any[]>([]),pin=ref(''),versionsError=ref('')
+const automatic=ref(localStorage.getItem('autoRu')==='1')
+watch(automatic,v=>localStorage.setItem('autoRu',v?'1':'0'))
+const audit=ref<Record<string,any>>({}),checking=ref(false)
+const warnings=computed(()=>diagnostics(snap.value.files,audit.value,version.value))
+const available=computed(()=>snap.value.files.filter(f=>f.enabled&&next(f)))
+const dependency:Record<string,string>={required:'Обязательно',optional:'Рекомендуется',incompatible:'Конфликт',embedded:'Встроено'}
+function next(f:Entry){
+ const info=audit.value[f.path]
+ return info&&!info.managed&&info.hash===f.sha1&&info.next
+}
+function installed(id:string){
+ const f=snap.value.files.find(f=>audit.value[f.path]?.project===id&&audit.value[f.path]?.hash===f.sha1)
+ return f?(f.enabled?'Установлено':'Отключено'):'Добавить'
+}
+async function check(silent=false){
+ if(checking.value||!state.profile)return
+ checking.value=true
+ try{audit.value=await invoke('pack_action',{payload:{action:'audit'}})}
+ catch(e){if(!silent)error.value=cleanError(e)}finally{checking.value=false}
+}
+async function update(list:Entry[]){
+ for(const f of list){
+   if(!next(f))continue
+   await act('update',{path:f.path,sha1:f.sha1,version:next(f)})
+   if(error.value)break
+ }
+ await check(true)
+}
+async function star(id:string){
+ try{stars.value=(await account({favorite:id,enabled:!stars.value.includes(id)})).favorites;if(favorites.value)void search()}
+ catch(e){error.value=cleanError(e)}
+}
+
+type Entry = { sha1?:string;previous?:boolean; path:string; size:number; optional?:boolean; enabled?:boolean };
 type Snapshot = { files:Entry[]; server:Entry[]; selected:string[]; added:number };
 type Hit = { project_id:string; title:string; author:string; icon_url:string; description:string; downloads:number };
 type Item = { path:string; label:string; size:number; channel:string; project:string };
@@ -50,6 +96,7 @@ async function act(action:string,params:Record<string,unknown>={}){
       showToast(data.added?'Добавлено файлов: '+data.added:'Эта версия уже установлена');
       selected.value=null;project.value=null; library.value=false;filter.value='all';query.value='';
     }
+    if(['install','import','rollback','remove'].includes(action))void check(true)
     if(action==='remove')showToast('Файл перемещён в .aura-removed');
   }catch(e){error.value=cleanError(e);}
   finally{busy.value=false;}
@@ -62,11 +109,24 @@ watch(()=>state.launch.status,(status,old)=>{
   if(status==='error'&&old!=='error')error.value=state.launch.error||'Ошибка синхронизации';
   if(status==='idle'&&old!=='idle')void act('list');
 });
-onMounted(()=>act('list'));
+onMounted(async()=>{
+ if(browse.value){browse.value=false;tab(true)}
+ if(state.profile)void account().then(p=>{
+   stars.value=p.favorites
+   for(const f of p.catalog?.files||[])if(f.type==='recommended')recommendations.value={...recommendations.value,[f.path]:f.note||'Выбор сервера'}
+ }).catch(()=>{})
+ await act('list');void check(true)
+});
 async function search(page=0){
   const n=++seq;loading.value=true;searchError.value='';offset.value=page;hits.value=[];count.value=0;
   try {
-    const res=await invoke<{hits:Hit[];total_hits:number}>('modrinth',{payload:{action:'search',query:query.value.trim(),sort:sort.value,category:category.value,offset:page}});
+    if(favorites.value){
+ const projects=stars.value.length?await mod('favorites',{ids:stars.value}):[]
+ if(n!==seq)return
+ const filtered=projects.filter((p:any)=>p.project_type===kind.value&&p.title.toLowerCase().includes(query.value.toLowerCase())&&(!category.value||p.categories.includes(category.value)))
+ count.value=filtered.length;hits.value=filtered.slice(page,page+12).map((p:any)=>({...p,project_id:p.id,author:p.slug}));return
+ }
+ const res=await invoke<{hits:Hit[];total_hits:number}>('modrinth',{payload:{action:'search',kind:kind.value,open:openSource.value,query:query.value.trim(),sort:sort.value,category:category.value,offset:page}});
     if(n===seq){hits.value=res.hits;count.value=res.total_hits;}
   }catch(e){if(n===seq)searchError.value=cleanError(e);}
   finally{if(n===seq)loading.value=false;}
@@ -77,10 +137,10 @@ function tab(open:boolean){
   selected.value=null;library.value=open;query.value=error.value=searchError.value='';project.value=null;removing.value='';
   if(open)void search(); else void act('list');
 }
-async function inspect(hit:Hit){
+async function inspect(hit:Hit,choice=""){
   if(blocked.value)return;
-  preview.value=[];project.value=hit;busy.value=true;error.value='';
-  try{preview.value=await invoke<Item[]>('modrinth',{payload:{action:'plan',project:hit.project_id}});}
+  pin.value=choice;preview.value=[];project.value=hit;busy.value=true;error.value='';
+  try{preview.value=await invoke<Item[]>('modrinth',{payload:{action:'plan',kind:kind.value,version:choice,project:hit.project_id}});}
   catch(e){error.value=cleanError(e);}
   finally{busy.value=false;}
 }
@@ -125,8 +185,14 @@ async function toggleLanguage(){
   try{
     const texts=[selected.value.description,...markdownTexts(body.value),
       ...gallery.value.flatMap(g=>[g.title||'',g.description||''])];
-    const translations=await translateLines(texts,
-      requestRussian,active);
+    const key='ru:'+selected.value.project_id+':'+detail.value.updated
+    const saved=localStorage.getItem(key)
+    const translations=saved?new Map<string,string>(JSON.parse(saved)):await translateLines(texts,requestRussian,active)
+    if(!saved)try{
+      const keys=Object.keys(localStorage).filter(k=>k.startsWith('ru:'))
+      if(keys.length>=24)localStorage.removeItem(keys[0])
+      localStorage.setItem(key,JSON.stringify([...translations]))
+    }catch{ /* quota */ }
     if(active()){dictionary.value=translations;russian.value=true;}
   }catch(e){if(active())translationError.value=cleanError(e);}
   finally{if(active())translating.value=false;}
@@ -136,10 +202,12 @@ async function openDetail(hit:Hit){
   if(!selected.value)scrollY=scroller()?.scrollTop||0;
   resetTranslation();selected.value=hit;detail.value=null;detailError.value='';slide.value=0;broken.value=[];
   const ticket=++detailSeq;
+  pane.value=0;versions.value=[];versionsError.value=''
+  void mod('versions',{project:hit.project_id,kind:kind.value}).then(v=>{if(ticket===detailSeq)versions.value=v}).catch(e=>{if(ticket===detailSeq)versionsError.value=cleanError(e)})
   void nextTick(()=>{scroller()?.scrollTo(0,0);document.getElementById('back-catalog')?.focus();});
   try{
     const result=await invoke<Detail>('modrinth',{payload:{action:'detail',project:hit.project_id}});
-    if(ticket===detailSeq)detail.value=result;
+    if(ticket===detailSeq){detail.value=result;if(automatic.value)void toggleLanguage()}
   }catch(e){if(ticket===detailSeq)detailError.value=cleanError(e);}
 }
 function back(){
@@ -173,12 +241,18 @@ function back(){
         <button v-for="g in groups" :key="g[0]" :class="{active:filter===g[0]}" @click="filter=g[0]">{{ g[1] }}</button>
         <input v-model="query" placeholder="Поиск по файлам" aria-label="Поиск по файлам"/>
       </div>
+      <div class="bar"><button :disabled="blocked||checking" @click="check(false)">{{ checking?'Проверяем…':'Проверить обновления' }}</button>
+        <button v-if="available.length" class="primary" :disabled="blocked||checking" @click="update(available)">Обновить всё · {{ available.length }}</button>
+      </div>
+      <details v-if="warnings.length" class="panel warn"><summary>Проверить совместимость · {{ warnings.length }}</summary><p v-for="w in warnings" :key="w">{{ w }}</p></details>
       <section class="panel list">
         <div v-for="f in visible" :key="f.path+String(f.enabled)" class="row">
           <span class="tile"><AuraIcon :name="f.path.startsWith('mods/')?'cube':'folder'" :size="20"/></span>
-          <div class="name"><strong>{{ f.path.split('/')[1] }}</strong><p>{{ dirs[f.path.split('/')[0]] }} · {{ size(f.size) }} · {{ f.group==='personal'?'Личный':f.group==='optional'?'На выбор':'Обязательный' }}{{ f.enabled && !f.ready?' · Ожидает загрузки':'' }}</p></div>
+          <div class="name"><strong>{{ f.path.split('/')[1] }}</strong><p>{{ dirs[f.path.split('/')[0]] }} · {{ size(f.size) }} · {{ f.group==='personal'?'Личный':f.group==='optional'?(recommendations[f.path]?'Рекомендуется · '+recommendations[f.path]:'На выбор'):'Обязательный' }}{{ f.enabled && !f.ready?' · Ожидает загрузки':'' }}</p></div>
           <span v-if="f.group==='required'" class="locked"><AuraIcon name="shield" :size="16"/>Сервер</span>
           <template v-else>
+            <button v-if="f.enabled && next(f)" :disabled="blocked" @click="update([f])">Обновить · {{ audit[f.path].newLabel }}</button>
+            <button v-if="f.group==='personal'&&f.enabled&&f.previous" :disabled="blocked" @click="act('rollback',{path:f.path,sha1:f.sha1})">Откатить</button>
             <button class="switch" role="switch" :aria-label="f.path" :aria-checked="String(f.enabled)" :class="{on:f.enabled}" :disabled="blocked" @click="f.group==='optional'?act('optional',{path:f.path,enabled:!f.enabled}):act('toggle',{path:f.path,enabled:f.enabled})"><i/></button>
             <button v-if="f.group==='personal'" :disabled="blocked" @click="removing===f.path?act('remove',{path:f.path,enabled:f.enabled}):removing=f.path">{{ removing===f.path?'Подтвердить':'Убрать' }}</button>
           </template>
@@ -200,15 +274,15 @@ function back(){
       </div>
     </template>
     <template v-else>
-      <section v-if="selected" class="details" @keydown.esc="!project && back()">
-        <div class="bar"><button id="back-catalog" @click="back">← К каталогу</button><small>MODRINTH / МОДЫ</small>
+      <section v-if="selected" class="details" @keydown.esc="full ? full=false : !project && back()">
+        <div class="bar"><button id="back-catalog" @click="back">← К каталогу</button><small>MODRINTH</small>
           <button v-if="detail" class="translate" :disabled="translating" :aria-pressed="russian" title="Текст страницы переводится через Google Переводчик" @click="toggleLanguage">
             {{ translating?'Переводим…':russian?'Показать оригинал':'Перевести на русский' }}
           </button>
         </div>
         <div v-if="translationError" class="notice warn" role="alert">{{ translationError }}<button @click="toggleLanguage">Повторить</button></div>
         <div class="panel intro">
-          <img v-if="selected.icon_url && selected.icon_url.startsWith('https://cdn.modrinth.com/')" class="logo" :src="selected.icon_url" alt="" @error="selected.icon_url=''"/>
+          <CachedImage v-if="selected.icon_url && selected.icon_url.startsWith('https://cdn.modrinth.com/')" class="logo" :src="selected.icon_url" alt="" @error="selected.icon_url=''"/>
           <div class="summary">
             <small>{{ selected.author }} · FABRIC {{ version }}</small>
             <h1>{{ selected.title }}</h1><p>{{ tr(selected.description) }}</p>
@@ -224,7 +298,20 @@ function back(){
         <div v-else-if="!detail" class="panel empty" role="status">Загружаем страницу мода…</div>
         <div v-else class="columns">
           <div class="details">
-            <section v-if="photo" class="panel gallery">
+            <div class="bar"><button v-for="(s,i) in sections" :key="s" :class="{active:pane===i}" @click="pane=i">{{ s }}</button></div>
+            <section v-if="pane>=2" class="panel">
+              <p v-if="!versions.length">{{ versionsError||'Нет совместимых версий' }}</p>
+              <article v-for="v in versions" :key="v.id" class="release">
+                <div class="heading"><strong>{{ v.version_number }} · {{ v.version_type }}</strong>{{ date(v.date_published) }}
+                <button v-if="pane===2" :disabled="blocked" @click="inspect(selected,v.id)">Выбрать</button></div>
+                <MarkdownText v-if="pane===3" :source="v.changelog||'Нет описания изменений'"/>
+                <template v-if="pane===4"><p v-if="!v.dependencies.length">Нет зависимостей</p>
+                <p v-for="(d,j) in v.dependencies" :key="j">{{ dependency[d.dependency_type] }} · {{ d.file_name||d.project_id||d.version_id }}</p></template>
+              </article>
+            </section>
+            <p v-if="pane===1&&!photo">Скриншотов пока нет</p>
+            <section v-if="pane===1&&photo" class="panel gallery">
+              <button v-if="full" class="veil zoom" @click="full=false"><CachedImage :src="photo.url" alt="Закрыть"/></button>
               <div class="heading"><h2>Галерея</h2>
                 <div v-if="gallery.length>1" class="bar">
                   <button aria-label="Предыдущий скриншот" @click="slide=(slide+gallery.length-1)%gallery.length">←</button>
@@ -232,13 +319,13 @@ function back(){
                   <button aria-label="Следующий скриншот" @click="slide=(slide+1)%gallery.length">→</button>
                 </div>
               </div>
-              <img class="screen" :key="photo.url" :src="photo.url" :alt="photo.title||selected.title" referrerpolicy="no-referrer" @error="broken.push(photo.url);slide=0"/>
+              <CachedImage @click="full=true" class="screen" :key="photo.url" :src="photo.url" :alt="photo.title||selected.title" referrerpolicy="no-referrer" @error="broken.push(photo.url);slide=0"/>
               <strong v-if="photo.title">{{ tr(photo.title) }}</strong><p v-if="photo.description">{{ tr(photo.description) }}</p>
               <div v-if="gallery.length>1" class="thumbs">
-                <button v-for="(image,i) in gallery" :key="image.url" :aria-label="'Скриншот '+(i+1)" :aria-pressed="slide===i" @click="slide=i"><img :src="image.url" loading="lazy" alt="" referrerpolicy="no-referrer"/></button>
+                <button v-for="(image,i) in gallery" :key="image.url" :aria-label="'Скриншот '+(i+1)" :aria-pressed="slide===i" @click="slide=i"><CachedImage :src="image.url" loading="lazy" alt="" referrerpolicy="no-referrer"/></button>
               </div>
             </section>
-            <section class="panel"><h2>Описание</h2><MarkdownText v-if="body" :source="body" :translations="activeTranslation"/><p v-else>{{ tr(selected.description) }}</p></section>
+            <section v-if="pane===0" class="panel"><h2>Описание</h2><MarkdownText v-if="body" :source="body" :translations="activeTranslation"/><p v-else>{{ tr(selected.description) }}</p></section>
           </div>
           <aside class="panel"><h2>О проекте</h2>
             <p>Автор</p>{{ selected.author }}
@@ -250,25 +337,31 @@ function back(){
         </div>
       </section>
       <template v-else>
+      <div class="bar">
+        <button v-for="k in kinds" :key="k[0]" :class="{active:kind===k[0]}" @click="kind=k[0];category='';search()">{{ k[1] }}</button>
+        <button :class="{active:favorites}" @click="favorites=!favorites;search()">★ Избранное</button>
+        <label v-if="!favorites"><input type="checkbox" v-model="openSource" @change="search()"/> Открытый код</label>
+        <label title="Через Google Переводчик"><input type="checkbox" v-model="automatic"/> Автоперевод</label>
+      </div>
       <form class="bar panel" @submit.prevent="search()">
-        <input v-model="query" aria-label="Название мода" placeholder="Поиск модов на Modrinth" maxlength="100"/>
+        <input v-model="query" aria-label="Название мода" placeholder="Поиск на Modrinth" maxlength="100"/>
         <select v-model="category" aria-label="Категория" @change="search()">
-          <option value="">Все категории</option><option value="optimization">Оптимизация</option><option value="utility">Утилиты</option><option value="decoration">Декор</option><option value="adventure">Приключения</option><option value="library">Библиотеки</option>
+          <option value="">Все категории</option><option v-for="c in categories[kind]" :key="c[0]" :value="c[0]">{{ c[1] }}</option>
         </select>
-        <select v-model="sort" aria-label="Сортировка" @change="search()"><option value="downloads">Популярные</option><option value="relevance">По совпадению</option><option value="updated">Обновлённые</option><option value="newest">Новые</option></select>
+        <select v-if="!favorites" v-model="sort" aria-label="Сортировка" @change="search()"><option value="downloads">Популярные</option><option value="relevance">По совпадению</option><option value="updated">Обновлённые</option><option value="newest">Новые</option></select>
         <button type="submit" class="primary"><AuraIcon name="search" :size="16"/>Найти</button>
       </form>
       <div v-if="loading || searchError || !hits.length" class="panel empty">{{ loading?'Загружаем Modrinth…':searchError||'Нет совпадений для Fabric '+version }}</div>
-      <div v-else class="heading"><h2>Моды для Fabric {{ version }}</h2><span>{{ offset+1 }}–{{ offset+hits.length }} из {{ count }}</span></div>
+      <div v-else class="heading"><h2>Для Minecraft {{ version }}</h2><span>{{ offset+1 }}–{{ offset+hits.length }} из {{ count }}</span></div>
       <div class="catalog">
         <article v-for="hit in hits" :key="hit.project_id" class="panel card" @click="openDetail(hit)">
           <div class="row">
-            <img v-if="hit.icon_url && hit.icon_url.startsWith('https://cdn.modrinth.com/')" :src="hit.icon_url" @error="hit.icon_url=''" referrerpolicy="no-referrer" alt=""/>
+            <CachedImage v-if="hit.icon_url && hit.icon_url.startsWith('https://cdn.modrinth.com/')" :src="hit.icon_url" @error="hit.icon_url=''" referrerpolicy="no-referrer" alt=""/>
             <span v-else class="tile"><AuraIcon name="cube" :size="23"/></span>
             <div class="name"><h2><button class="open-mod" :id="'mod-'+hit.project_id" :title="hit.title" @click.stop="openDetail(hit)">{{ hit.title }}</button></h2><p>{{ hit.author }}</p></div>
-          </div>
+          <button class="star" :aria-pressed="stars.includes(hit.project_id)" title="Избранное" @click.stop="star(hit.project_id)">{{ stars.includes(hit.project_id)?'★':'☆' }}</button></div>
           <p class="desc">{{ hit.description }}</p>
-          <div class="heading"><span class="locked"><AuraIcon name="download" :size="15"/>{{ downloads(hit.downloads) }}</span><button class="install" :disabled="blocked" @click.stop="inspect(hit)">Добавить</button></div>
+          <div class="heading"><span class="locked"><AuraIcon name="download" :size="15"/>{{ downloads(hit.downloads) }}</span><button class="install" :disabled="blocked" @click.stop="inspect(hit)">{{ installed(hit.project_id) }}</button></div>
         </article>
       </div>
       <div v-if="hits.length" class="bar pages"><button :disabled="offset===0" @click="search(offset-12)">← Назад</button><span>{{ Math.floor(offset/12)+1 }}</span><button :disabled="offset+12>=count" @click="search(offset+12)">Далее →</button></div>
@@ -279,13 +372,14 @@ function back(){
           <p v-if="busy">{{ preview.length?'Загрузка и проверка файлов…':'Проверяем совместимость и зависимости…' }}</p>
           <p v-if="error" class="warn" role="alert">{{ error }}</p>
           <template v-if="preview.length">
-            <p>Мод и обязательные зависимости · {{ totalSize }}</p>
+            <ManifestManager v-if="state.profile && state.profile.role==='admin'" :items="preview"/>
+            <p>Проект и обязательные зависимости · {{ totalSize }}</p>
             <div v-for="file in preview" :key="file.path" class="row">
-              <div class="name"><strong>{{ file.path.slice(5) }}</strong><p>{{ file.label }} · {{ file.channel }}</p></div>{{ size(file.size) }}
+              <div class="name"><strong>{{ file.path.split('/')[1] }}</strong><p>{{ file.label }} · {{ file.channel }}</p></div>{{ size(file.size) }}
             </div>
             <p>Моды исполняют код на вашем компьютере. Проверьте автора и список файлов перед установкой.</p>
           </template>
-          <div class="bar"><button :disabled="busy" @click="project=null;error=''">Закрыть</button><button v-if="preview.length" class="primary" :disabled="blocked" @click="act('install',{project:project.project_id,plan:preview})">Установить</button></div>
+          <div class="bar"><button :disabled="busy" @click="project=null;error=''">Закрыть</button><button v-if="preview.length" class="primary" :disabled="blocked" @click="act('install',{kind:kind,version:pin,project:project.project_id,plan:preview})">Установить</button></div>
         </section>
       </div>
     </template>
@@ -366,4 +460,10 @@ aside p{margin:18px 0 4px}
 .thumbs button[aria-pressed=true]{border-color:var(--accent-2)}
 .thumbs img{width:100%;height:100%;object-fit:cover}
 @media(max-width:980px){.columns{grid-template-columns:minmax(0,1fr)}}
+.release {padding:14px 0;border-bottom:1px solid #ffffff20}
+.pack input[type=checkbox]{width:auto;min-width:0;height:auto;accent-color:var(--accent)}
+.pack .zoom{width:100%;height:100%;justify-content:center;background:#100812ed}
+.zoom img{max-width:95vw;max-height:93vh}
+.screen{cursor:zoom-in}
+.pack .star{padding:0 6px;font-size:21px;color:var(--accent-2);align-self:flex-start}
 </style>

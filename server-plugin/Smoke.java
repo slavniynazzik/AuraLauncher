@@ -41,6 +41,27 @@ public class Smoke {
         System.out.println("PASS server folders, nested config, filtering and restricted paths");
         Files.createDirectory(root.resolve("accounts"));
         var api=new Api(root);
+        var testLibrary=new ClientFolder(root.resolve("TestLibrary"));
+        testLibrary.scan();
+        Path jar=root.resolve("TestLibrary/required/mods/test.jar");
+        try(var out=new java.util.zip.ZipOutputStream(Files.newOutputStream(jar))){
+            out.putNextEntry(new java.util.zip.ZipEntry("fabric.mod.json"));
+            out.write("{}".getBytes());
+        }
+        testLibrary.scan();
+        var original=testLibrary.manifest(true);
+        var edit=new JsonObject();
+        edit.addProperty("base",Api.field(original,"version"));
+        edit.addProperty("op","type");edit.addProperty("path","mods/test.jar");
+        edit.addProperty("type","recommended");edit.addProperty("note","Test");
+        testLibrary.manage(edit);
+        if(Files.exists(jar)||!Api.field(testLibrary.manifest(true).getAsJsonArray("files").get(0).getAsJsonObject(),"type").equals("recommended"))throw new AssertionError();
+        try {testLibrary.manage(edit);throw new AssertionError();}catch(Api.Conflict expected){}
+        edit.addProperty("op","restore");edit.addProperty("revision",Api.field(original,"version"));
+        edit.addProperty("base",Api.field(testLibrary.manifest(true),"version"));
+        testLibrary.manage(edit);
+        if(!Files.exists(jar)||!original.equals(testLibrary.manifest(true)))throw new AssertionError("restore");
+        System.out.println("PASS library history, recommendations, stale edit and rollback");
         var authIp=java.net.InetAddress.getLoopbackAddress();
         var fake=new Api.Identity() {
             String password;
@@ -156,6 +177,13 @@ public class Smoke {
         var next=Api.JSON.toJsonTree(later.api("POST /v1/auth/refresh","",s)).getAsJsonObject();
         denied(()->later.api("POST /v1/auth/refresh","",s));
         String access=Api.field(next,"accessToken");
+        var pref=new JsonObject();pref.addProperty("favorite","AANobbMI");pref.addProperty("enabled",true);
+        denied(()->later.api("POST /v1/library","invalid",pref));
+        later.api("POST /v1/library",access,pref);
+        if(!Api.JSON.toJson(later.api("POST /v1/library",access,new JsonObject())).contains("AANobbMI"))throw new AssertionError();
+        pref.addProperty("enabled",false);
+        if(Api.JSON.toJson(later.api("POST /v1/library",access,pref)).contains("AANobbMI"))throw new AssertionError();
+        System.out.println("PASS favorite persistence, account ACL and removal");
         var ip=java.net.InetAddress.getLoopbackAddress();
         var uid=later.allowed.get("Player123");
         denied(()->later.ticket("invalid",ip));

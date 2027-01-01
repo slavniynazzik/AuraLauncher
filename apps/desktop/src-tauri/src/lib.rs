@@ -123,6 +123,7 @@ pub fn run() {
             app::launch_logs,
             app::window_minimize,
             app::window_toggle_maximize,
+            app::open_telegram,
             app::window_close,
             app::window_is_maximized,
             app::window_start_dragging,

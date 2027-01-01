@@ -314,6 +314,10 @@ impl BackendApi for HttpBackendApi {
         parse_typed(self.request(Method::GET, "/v1/launcher/config", None, None).await?)
     }
 
+    async fn library(&self, token: &str, input: &Value) -> Result<Value, BackendError> {
+        let path=if input["admin"]==true {"/v1/admin/library"}else{"/v1/library"};
+        self.request_timeout(Method::POST,path,Some(input),Some(token),if input["admin"]==true {240}else{10}).await?.ok_or_else(bad_response)
+    }
     async fn admin_player(&self, token: &str, input: &Value) -> Result<Value, BackendError> {
         self.request(Method::POST, "/v1/admin/player", Some(input), Some(token))
             .await?.ok_or_else(bad_response)

@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from 'vue';
+import { invoke } from '@tauri-apps/api/core';
 import AuraIcon from './AuraIcon.vue';
 import HeroArt from './HeroArt.vue';
-import { isBusy, play, refreshServer, state, stopGame, submitLogin, submitRegister } from '../app/store';
+import { showToast, isBusy, play, refreshServer, state, stopGame, submitLogin, submitRegister } from '../app/store';
+
+async function openTelegram() {
+  try { await invoke('open_telegram'); }
+  catch { showToast('Не удалось открыть Telegram', 'error'); }
+}
 
 const form = reactive({ login: '', password: '', confirm: '', invite: '', otp: '' });
 const authMode = ref<'login' | 'register'>('login');
@@ -137,7 +143,11 @@ async function onLogin(): Promise<void> {
         <template v-if="server">
           <h1 class="title">{{ server.name }}</h1>
           <p class="tagline">{{ server.tagline }}</p>
-          <p class="desc">{{ server.description }}</p>
+          <p class="desc">
+            <a class="telegram-link" href="https://t.me/+gJBp2bgvWLNkYmQy" @click.prevent="openTelegram">
+              Наш телеграмм канал
+            </a>
+          </p>
         </template>
         <template v-else>
           <h1 class="title">AuraCraft</h1>
@@ -395,6 +405,15 @@ async function onLogin(): Promise<void> {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.telegram-link {
+  color: #fff6ee;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.telegram-link:hover { color: #ffdfb6; }
+.telegram-link:focus-visible { outline: 2px solid currentColor; outline-offset: -1px; }
 .hero-actions {
   display: flex;
   align-items: center;

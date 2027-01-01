@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {offer,respond} from './app/library'
 import { onMounted } from 'vue';
 import AuraIcon from './components/AuraIcon.vue';
 import NewsDialog from './components/NewsDialog.vue';
@@ -63,6 +64,14 @@ function onToastInput(value: boolean): void {
 
       <NewsDialog />
 
+      <v-dialog :value="offer.length>0" persistent max-width="540">
+        <section style="padding:28px;background:#381925;color:white;border-radius:20px;max-height:80vh;overflow:auto">
+          <h2>Рекомендации сервера</h2><p>Добавить файлы перед запуском?</p>
+          <p v-for="f in offer" :key="f.path"><strong>{{ f.path }}</strong> {{ f.note }}</p>
+          <button @click="respond(false)">Пропустить</button>
+          <button style="float:right;color:var(--accent-2)" @click="respond(true)">Добавить все</button>
+        </section>
+      </v-dialog>
       <v-snackbar :value="Boolean(state.toast)" :timeout="-1" bottom right transition="v-slide-y-reverse-transition" @input="onToastInput">
         <div v-if="state.toast" class="toast" :class="state.toast.tone">
           <AuraIcon :name="state.toast.tone === 'error' ? 'alert' : 'check'" :size="16" />

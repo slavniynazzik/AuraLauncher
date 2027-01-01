@@ -1,3 +1,4 @@
+import {recommendations} from './library'
 import { reactive } from 'vue';
 import { listen } from '@tauri-apps/api/event';
 import {
@@ -319,7 +320,7 @@ export async function refreshServer(): Promise<void> {
 
 export async function play(): Promise<void> {
   try {
-    await window.aura.play();
+    if(await recommendations())await window.aura.play();
   } catch (error) {
     showToast(cleanError(error), 'error');
   }

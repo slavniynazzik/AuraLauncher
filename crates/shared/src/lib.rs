@@ -264,6 +264,9 @@ pub trait BackendApi: Send + Sync {
     async fn get_launcher_config(&self) -> Result<LauncherConfig, BackendError>;
 
     /* Admin (all calls require an `admin` session; enforced by the backend too). */
+    async fn library(&self, _token: &str, _input: &Value) -> Result<Value, BackendError> {
+        Err(BackendError::new("Библиотека аккаунта требует AuraBridge 1.9", 501))
+    }
     async fn admin_player(&self, _token: &str, _input: &Value) -> Result<Value, BackendError> {
         Err(BackendError::new("Управление игроками доступно только онлайн", 501))
     }

@@ -358,3 +358,20 @@ pub async fn window_is_maximized(window: WebviewWindow) -> Result<bool, String> 
 pub async fn window_start_dragging(window: WebviewWindow) -> Result<(), String> {
     window.start_dragging().map_err(|error| error.to_string())
 }
+
+#[tauri::command]
+pub fn open_telegram() -> Result<(), String> {
+    const URL: &str = "https://t.me/+gJBp2bgvWLNkYmQy";
+    #[cfg(target_os = "windows")]
+    let opener = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("Windows не найдена")?)
+        .join("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener)
+        .arg(URL)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "Не удалось открыть Telegram".to_string())
+}

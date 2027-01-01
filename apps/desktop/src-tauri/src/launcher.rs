@@ -75,6 +75,8 @@ fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
 #[serde(rename_all = "camelCase")]
 struct AppliedManifest {
     #[serde(default)]
+    hashes: std::collections::HashMap<String,String>,
+    #[serde(default)]
     files: Vec<String>,
 }
 
@@ -962,6 +964,20 @@ impl LauncherService {
         selected.files.retain(|f| !f.optional || choices.contains(&f.path));
         let manifest=&selected;
         let tasks = pack_tasks(&paths.instance_dir, manifest).map_err(Failure::Message)?;
+        let prior=crate::store::read_json::<AppliedManifest>(&paths.applied_manifest_file).await;
+        let mut owned=std::collections::HashMap::new();
+        for (file,task) in manifest.files.iter().zip(tasks.iter()) {
+            if task.dest.exists() {
+                if file.path.starts_with("config/") {continue;}
+                let known=prior.as_ref().is_some_and(|p|p.files.contains(&file.path));
+                let actual=crate::pack::fingerprint(&task.dest);
+                if !known && actual==file.sha1 {continue;}
+                if !known && actual!=file.sha1 {
+                    return Err(Failure::Message(format!("Личный файл совпадает по имени с серверным. Переместите его перед запуском: {}",file.path)));
+                }
+            }
+            owned.insert(file.path.clone(),file.sha1.clone());
+        }
         let total = tasks.len() as u64;
         let mut downloaded = 0;
         for (i, (file, task)) in manifest.files.iter().zip(tasks.iter()).enumerate() {
@@ -1005,8 +1021,8 @@ impl LauncherService {
             );
         }
         self.check_stopped(token)?;
-        let current: Vec<_> = manifest.files.iter().map(|f| f.path.clone()).collect();
-        self.sync_applied_client_files(&paths.applied_manifest_file, &current)
+        let current: Vec<_> = owned.keys().cloned().collect();
+        self.sync_applied_client_files(&paths.applied_manifest_file, &current,owned)
             .await?;
         let message = if total == 0 {
             "На сервере пока нет файлов сборки".to_string()
@@ -1030,17 +1046,16 @@ impl LauncherService {
         &self,
         state_file: &Path,
         current: &[String],
+        hashes: std::collections::HashMap<String,String>,
     ) -> Result<(), Failure> {
-        let previous = crate::store::read_json::<AppliedManifest>(state_file)
-            .await
-            .map(|manifest| manifest.files)
-            .unwrap_or_default();
-        let stale = stale_client_files(&previous, current);
+        let previous = crate::store::read_json::<AppliedManifest>(state_file).await;
+        let stale = stale_client_files(previous.as_ref().map(|p|p.files.as_slice()).unwrap_or_default(), current);
         let mut removed = Vec::new();
         for old in stale {
             let Ok(target) = pack_path(&self.state.paths.instance_dir, &old) else {
                 continue;
             };
+            if previous.as_ref().and_then(|p|p.hashes.get(&old)).is_some_and(|h|h!=&crate::pack::fingerprint(&target)) {continue;}
             match tokio::fs::remove_file(&target).await {
                 Ok(()) => removed.push(old),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1058,6 +1073,7 @@ impl LauncherService {
             );
         }
         let applied = AppliedManifest {
+            hashes,
             files: current.to_vec(),
         };
         crate::store::write_json_atomic(state_file, &applied)

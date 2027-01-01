@@ -21,7 +21,11 @@ use tauri::State;
 type Res<T> = Result<T, String>;
 const LIMIT: usize = 64 * 1024 * 1024;
 const API: &str = "https://api.modrinth.com/v2";
-const UA: &str = concat!("slavniynazzik/AuraLauncher/", env!("CARGO_PKG_VERSION"), " (https://github.com/slavniynazzik/AuraLauncher)");
+const UA: &str = concat!(
+    "slavniynazzik/AuraLauncher/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/slavniynazzik/AuraLauncher)"
+);
 
 pub fn valid(path: &str) -> bool {
     let Some((dir, name)) = path.split_once('/') else {
@@ -116,14 +120,48 @@ async fn api(req: reqwest::RequestBuilder) -> Res<Value> {
     serde_json::from_slice(&fetch(req, 8 * 1024 * 1024).await?)
         .map_err(|_| "Неверный ответ Modrinth".into())
 }
-fn compatible(v: &Value, game: &str) -> bool {
-    ["loaders", "game_versions"]
-        .iter()
-        .zip(["fabric", game])
-        .all(|(k, x)| v[*k].as_array().is_some_and(|a| a.iter().any(|e| e == x)))
+fn kind(v: &Value) -> &'static str {
+    match text(v, "kind") {
+        "resourcepack" => "resourcepack",
+        "shader" => "shader",
+        _ => "mod",
+    }
 }
-async fn plan(client: &reqwest::Client, project: &str, game: &str) -> Res<Vec<Value>> {
-    let mut queue = VecDeque::from([(id(project)?.to_owned(), String::new())]);
+fn matches_game(v: &Value, game: &str, k: &str) -> bool {
+    let has = |key: &str, x: &str| v[key].as_array().is_some_and(|a| a.iter().any(|e| e == x));
+    has("game_versions", game)
+        && match k {
+            "shader" => has("loaders", "iris"),
+            "resourcepack" => has("loaders", "minecraft") || has("loaders", "vanilla"),
+            _ => has("loaders", "fabric"),
+        }
+}
+async fn versions(c: &reqwest::Client, p: &str, g: &str, k: &str) -> Res<Vec<Value>> {
+    let mut req = c
+        .get(format!("{API}/project/{}/version", id(p)?))
+        .query(&[("game_versions", json!([g]).to_string())]);
+    if k == "mod" {
+        req = req.query(&[("loaders", "[\"fabric\"]")]);
+    }
+    let list = api(req).await?;
+    let mut out: Vec<_> = list
+        .as_array()
+        .ok_or("Нет версий")?
+        .iter()
+        .filter(|v| matches_game(v, g, k))
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| text(b, "date_published").cmp(text(a, "date_published")));
+    Ok(out)
+}
+async fn plan(
+    client: &reqwest::Client,
+    project: &str,
+    game: &str,
+    kind: &str,
+    version: &str,
+) -> Res<Vec<Value>> {
+    let mut queue = VecDeque::from([(id(project)?.to_owned(), version.to_string())]);
     let mut files: Vec<Value> = Vec::new();
     let mut total = 0usize;
     while let Some((pid, pin)) = queue.pop_front() {
@@ -139,24 +177,18 @@ async fn plan(client: &reqwest::Client, project: &str, game: &str) -> Res<Vec<Va
         if files.len() >= 24 {
             return Err("Слишком много зависимостей".into());
         }
+        let k = if files.is_empty() { kind } else { "mod" };
         let v = if pin.is_empty() {
-            let list = api(client
-                .get(format!("{API}/project/{}/version", id(&pid)?))
-                .query(&[
-                    ("loaders", json!(["fabric"]).to_string()),
-                    ("game_versions", json!([game]).to_string()),
-                ]))
-            .await?;
-            let vs = list.as_array().ok_or("Не удалось прочитать версии")?;
+            let vs = versions(client, &pid, game, k).await?;
             vs.iter()
-                .find(|v| v["version_type"] == "release" && compatible(v, game))
-                .or_else(|| vs.iter().find(|v| compatible(v, game)))
+                .find(|v| v["version_type"] == "release")
+                .or_else(|| vs.first())
                 .cloned()
-                .ok_or_else(|| format!("Для {pid} нет версии Fabric {game}"))?
+                .ok_or_else(|| format!("Нет совместимой версии {pid} для {game}"))?
         } else {
             api(client.get(format!("{API}/version/{}", id(&pin)?))).await?
         };
-        if !compatible(&v, game) || (!pid.is_empty() && v["project_id"] != pid) {
+        if !matches_game(&v, game, k) || (!pid.is_empty() && v["project_id"] != pid) {
             return Err("Зависимость несовместима с текущей версией игры".into());
         }
         if files.iter().any(|f| f["version"] == v["id"]) {
@@ -168,7 +200,12 @@ async fn plan(client: &reqwest::Client, project: &str, game: &str) -> Res<Vec<Va
             .find(|f| f["primary"] == true)
             .or_else(|| all.first())
             .ok_or("Нет файла мода")?;
-        let path = format!("mods/{}", text(file, "filename"));
+        let dir = match k {
+            "shader" => "shaderpacks",
+            "resourcepack" => "resourcepacks",
+            _ => "mods",
+        };
+        let path = format!("{dir}/{}", text(file, "filename"));
         let url = text(file, "url");
         let size = file["size"].as_u64().unwrap_or(0) as usize;
         let hash = text(&file["hashes"], "sha512");
@@ -182,7 +219,7 @@ async fn plan(client: &reqwest::Client, project: &str, game: &str) -> Res<Vec<Va
         {
             return Err(format!("Неподдерживаемый файл или размер: {path}"));
         }
-        files.push(json!({"path":path,"url":url,"sha512":hash,"size":size,"project":v["project_id"],"version":v["id"],"label":v["version_number"],"channel":v["version_type"]}));
+        files.push(json!({"path":path,"kind":k,"url":url,"sha1":file["hashes"]["sha1"],"sha512":hash,"size":size,"project":v["project_id"],"version":v["id"],"label":v["version_number"],"channel":v["version_type"]}));
         if let Some(deps) = v["dependencies"].as_array() {
             for dep in deps.iter().filter(|d| d["dependency_type"] == "required") {
                 queue.push_back((
@@ -199,12 +236,110 @@ async fn plan(client: &reqwest::Client, project: &str, game: &str) -> Res<Vec<Va
 pub async fn modrinth(state: State<'_, Arc<AppState>>, payload: Value) -> Res<Value> {
     let game = game(&state);
     let c = client()?;
+    let k = kind(&payload);
+    match text(&payload, "action") {
+        "library" => {
+            let session = state.ensure_session_fresh().await?;
+            let backend = state.backend();
+            let input = &payload["input"];
+            let res = backend.library(&session.access_token, input).await;
+            return match res {
+                Err(e) if e.status == 401 => {
+                    let renewed = state.refresh_session(Some(&session.access_token)).await?;
+                    backend.library(&renewed.access_token, input).await
+                }
+                other => other,
+            }
+            .map_err(|e| e.message);
+        }
+        "versions" => {
+            return Ok(json!(
+                versions(&c, text(&payload, "project"), &game, k).await?
+            ))
+        }
+        "favorites" => {
+            let ids = payload["ids"]
+                .as_array()
+                .ok_or("Нет проектов")?
+                .iter()
+                .take(100)
+                .map(|p| id(p.as_str().unwrap_or_default()))
+                .collect::<Res<Vec<_>>>()?;
+            return api(c
+                .get(format!("{API}/projects"))
+                .query(&[("ids", json!(ids).to_string())]))
+            .await;
+        }
+        "image" => {
+            let u = text(&payload, "url");
+            if !u.starts_with("https://cdn.modrinth.com/") {
+                return Err("Адрес изображения".into());
+            }
+            let dir = state.paths.user_data.join("cache/modrinth");
+            let dest = dir.join(hex::encode(Sha512::digest(u.as_bytes())));
+            let bytes = if dest.metadata().is_ok_and(|m| {
+                m.len() <= 6_291_456
+                    && m.modified()
+                        .ok()
+                        .and_then(|d| d.elapsed().ok())
+                        .is_some_and(|t| t.as_secs() < 604800)
+            }) {
+                tokio::fs::read(dest).await.map_err(|e| e.to_string())?
+            } else {
+                let b = fetch(c.get(u), 6_291_456).await?;
+                if !dir.is_symlink() {
+                    let _ = fs::create_dir_all(&dir);
+                    if let Ok(entries) = fs::read_dir(&dir) {
+                        let mut all: Vec<_> = entries
+                            .flatten()
+                            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                            .collect();
+                        all.sort_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
+                        let mut used = b.len() as u64;
+                        for e in all.iter().rev() {
+                            used += e.metadata().map_or(0, |m| m.len());
+                            if used > 128 * 1024 * 1024 || e.path() == dest {
+                                let _ = fs::remove_file(e.path());
+                            }
+                        }
+                    }
+                    let _ = write_new(&dest, &b);
+                }
+                b
+            };
+            let mime = if bytes.starts_with(b"\x89PNG") {
+                "png"
+            } else if bytes.starts_with(b"\xff\xd8") {
+                "jpeg"
+            } else if bytes.starts_with(b"GIF8") {
+                "gif"
+            } else if bytes.starts_with(b"RIFF") {
+                "webp"
+            } else {
+                return Err("Формат".into());
+            };
+            return Ok(json!(format!(
+                "data:image/{mime};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            )));
+        }
+        _ => {}
+    }
     if payload["action"] == "detail" {
         let project = id(text(&payload, "project"))?;
         return api(c.get(format!("{API}/project/{project}"))).await;
     }
     if payload["action"] == "plan" {
-        return Ok(json!(plan(&c, text(&payload, "project"), &game).await?));
+        return Ok(json!(
+            plan(
+                &c,
+                text(&payload, "project"),
+                &game,
+                k,
+                text(&payload, "version")
+            )
+            .await?
+        ));
     }
     let mut facets = json!([
         ["project_type:mod"],
@@ -212,6 +347,21 @@ pub async fn modrinth(state: State<'_, Arc<AppState>>, payload: Value) -> Res<Va
         [format!("versions:{game}")],
         ["client_side:required", "client_side:optional"]
     ]);
+    if k != "mod" {
+        facets = json!([[format!("project_type:{k}")], [format!("versions:{game}")]]);
+        if k == "shader" {
+            facets
+                .as_array_mut()
+                .unwrap()
+                .push(json!(["categories:iris"]));
+        }
+    }
+    if payload["open"] == true {
+        facets
+            .as_array_mut()
+            .unwrap()
+            .push(json!(["open_source:true"]));
+    }
     let category = text(&payload, "category");
     if !category.is_empty() {
         facets
@@ -257,6 +407,116 @@ fn identity<R: Read + std::io::Seek>(r: R) -> Res<String> {
     }
     Ok(id(text(&info, "id"))?.to_owned())
 }
+fn pack_type(path: &str) -> &'static str {
+    if path.starts_with("shaderpacks/") {
+        "shader"
+    } else if path.starts_with("resourcepacks/") {
+        "resourcepack"
+    } else {
+        "mod"
+    }
+}
+fn metadata(path: &Path) -> Option<Value> {
+    let mut jar = zip::ZipArchive::new(fs::File::open(path).ok()?).ok()?;
+    let mut s = String::new();
+    jar.by_name("fabric.mod.json")
+        .ok()?
+        .take(512 * 1024)
+        .read_to_string(&mut s)
+        .ok()?;
+    let v: Value = serde_json::from_str(&s).ok()?;
+    Some(
+        json!({"id":v["id"],"version":v["version"],"depends":v["depends"],"breaks":v["breaks"],"conflicts":v["conflicts"],"environment":v["environment"],"provides":v["provides"]}),
+    )
+}
+pub(crate) fn fingerprint(p: &Path) -> String {
+    use sha1::Sha1;
+    let Ok(mut f) = fs::File::open(p) else {
+        return String::new();
+    };
+    let mut h = Sha1::new();
+    if std::io::copy(&mut f, &mut h).is_err() {
+        return String::new();
+    }
+    hex::encode(h.finalize())
+}
+fn history(root: &Path, path: &str) -> Res<std::path::PathBuf> {
+    let dir = root.join(".aura-previous");
+    if dir.is_symlink() {
+        return Err("Недопустимый каталог версий".into());
+    }
+    Ok(dir.join(hex::encode(Sha512::digest(path.as_bytes()))))
+}
+fn previous(root: &Path, path: &str) -> Option<(String, std::path::PathBuf)> {
+    let dir = history(root, path).ok()?;
+    if dir.is_symlink() {
+        return None;
+    }
+    let mut entries = fs::read_dir(dir).ok()?;
+    let e = entries.next()?.ok()?;
+    if entries.next().is_some() || !e.file_type().ok()?.is_file() {
+        return None;
+    }
+    let old = format!("{}/{}", path.split_once('/')?.0, e.file_name().to_str()?);
+    if !valid(&old) {
+        return None;
+    }
+    Some((old, e.path()))
+}
+async fn audit(root: &Path, m: &ClientManifest, c: &reqwest::Client, game: &str) -> Res<Value> {
+    let rows = files(root)?;
+    let mut out = serde_json::Map::new();
+    for k in ["mod", "shader", "resourcepack"] {
+        let entries: Vec<_> = rows
+            .iter()
+            .filter(|r| pack_type(text(r, "path")) == k && !text(r, "sha1").is_empty())
+            .collect();
+        for batch in entries.chunks(60) {
+            let hashes: Vec<_> = batch.iter().map(|r| text(r, "sha1")).collect();
+            let current = api(c
+                .post(format!("{API}/version_files"))
+                .json(&json!({"hashes":hashes,"algorithm":"sha1"})))
+            .await?;
+            let loaders = match k {
+                "shader" => vec!["iris"],
+                "mod" => vec!["fabric"],
+                _ => vec!["minecraft", "vanilla"],
+            };
+            let updates=api(c.post(format!("{API}/version_files/update")).json(&json!({"hashes":hashes,"algorithm":"sha1","loaders":loaders,"game_versions":[game],"version_types":["release"]}))).await?;
+            for r in batch {
+                let h = text(r, "sha1");
+                let v = &current[h];
+                let next = &updates[h];
+                if !v["project_id"].is_string() {
+                    continue;
+                }
+                let path = text(r, "path");
+                let offer = next["id"].is_string()
+                    && next["project_id"] == v["project_id"]
+                    && next["id"] != v["id"]
+                    && text(next, "date_published") > text(v, "date_published")
+                    && matches_game(next, game, k);
+                out.insert(path.to_string(),json!({"hash":h,"project":v["project_id"],"label":v["version_number"],"id":v["id"],"compatible":matches_game(v,game,k),"dependencies":v["dependencies"],"managed":protected(m,path),"next":if offer{next["id"].clone()}else{Value::Null},"newLabel":next["version_number"]}));
+            }
+        }
+    }
+    Ok(json!(out))
+}
+fn stash(root: &Path, from: &Path, new_path: &str) -> Res<std::path::PathBuf> {
+    let dir = history(root, new_path)?;
+    fs::create_dir_all(dir.parent().unwrap()).map_err(|e| e.to_string())?;
+    if dir.is_symlink() {
+        return Err("Недопустимый путь".into());
+    }
+    if dir.exists() {
+        let to = dir.with_file_name(uuid::Uuid::new_v4().to_string());
+        fs::rename(&dir, to).map_err(|e| e.to_string())?;
+    }
+    fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let target = dir.join(from.file_name().ok_or("Нет имени файла")?);
+    fs::rename(from, &target).map_err(|e| e.to_string())?;
+    Ok(target)
+}
 fn files(root: &Path) -> Res<Vec<Value>> {
     let mut rows = Vec::new();
     for dir in ["mods", "resourcepacks", "shaderpacks"] {
@@ -280,7 +540,14 @@ fn files(root: &Path) -> Res<Vec<Value>> {
                 continue;
             }
             pack_path(root, &path)?;
-            rows.push(json!({"path":path,"enabled":name==file,"size":e.metadata().map(|m|m.len()).unwrap_or_default()}));
+            let sha1 = fingerprint(&e.path());
+            let meta = if dir == "mods" {
+                metadata(&e.path())
+            } else {
+                None
+            };
+            let previous = previous(root, &path).map(|p| p.0);
+            rows.push(json!({"path":path,"sha1":sha1,"meta":meta,"previous":previous,"enabled":name==file,"size":e.metadata().map(|m|m.len()).unwrap_or_default()}));
         }
     }
     Ok(rows)
@@ -423,6 +690,120 @@ pub async fn pack_action(
     let path = text(&payload, "path");
     let mut added = 0;
     match action {
+        "audit" => return audit(root, &manifest, &client()?, &game(&state)).await,
+        "rollback" => {
+            let (old, backup) = previous(root, path).ok_or("Нет предыдущей версии")?;
+            if protected(&manifest, path) || protected(&manifest, &old) {
+                return Err("Серверный файл защищён".into());
+            }
+            let src = pack_path(root, path)?;
+            let dest = pack_path(root, &old)?;
+            if !src.is_file()
+                || fingerprint(&src) != text(&payload, "sha1")
+                || (dest != src && dest.exists())
+                || disabled(&dest).exists()
+            {
+                return Err("Версия изменилась или имя занято".into());
+            }
+            let saved = src.with_file_name(format!("{}.rollback", uuid::Uuid::new_v4()));
+            fs::rename(&src, &saved).map_err(|e| e.to_string())?;
+            if let Err(e) = fs::rename(&backup, &dest) {
+                fs::rename(&saved, &src).map_err(|e| e.to_string())?;
+                return Err(e.to_string());
+            }
+            let _ = fs::remove_file(saved);
+        }
+        "update" => {
+            let c = client()?;
+            let src = pack_path(root, path)?;
+            if protected(&manifest, path)
+                || path.starts_with("config/")
+                || !src.is_file()
+                || fingerprint(&src) != text(&payload, "sha1")
+            {
+                return Err("Файл защищён или изменился".into());
+            }
+            let v = api(c.get(format!(
+                "{API}/version_file/{}?algorithm=sha1",
+                fingerprint(&src)
+            )))
+            .await?;
+            let pin = id(text(&payload, "version"))?;
+            let items = plan(
+                &c,
+                text(&v, "project_id"),
+                &game(&state),
+                pack_type(path),
+                pin,
+            )
+            .await?;
+            let new = text(&items[0], "path").to_owned();
+            if protected(&manifest, &new) {
+                return Err("Сервер управляет этой версией".into());
+            }
+            let dest = pack_path(root, &new)?;
+            if src != dest && dest.exists() {
+                return Err("Эта версия уже есть".into());
+            }
+            // Keep the installed version in place while resolving and downloading.
+            let mut verified = Vec::new();
+            for item in &items {
+                let p = pack_path(root, text(item, "path"))?;
+                if p != src && same(&p, text(item, "sha512")) {
+                    continue;
+                }
+                let b = fetch(
+                    c.get(text(item, "url")),
+                    item["size"].as_u64().unwrap_or_default() as usize,
+                )
+                .await?;
+                if hex::encode(Sha512::digest(&b)) != text(item, "sha512") {
+                    return Err("Ошибка проверки загрузки".into());
+                }
+                verified.push((item.clone(), b));
+            }
+            if fingerprint(&src) != text(&payload, "sha1") {
+                return Err("Файл был изменён".into());
+            }
+            let backup = stash(root, &src, &new)?;
+            let mut written = Vec::new();
+            for (item, b) in verified {
+                let p = text(&item, "path").to_owned();
+                match install(root, &manifest, vec![item], &c, Some(b)).await {
+                    Ok(n) => {
+                        added += n;
+                        if n > 0 {
+                            written.push(p);
+                        }
+                    }
+                    Err(e) => {
+                        for name in written {
+                            if let Ok(p) = pack_path(root, &name) {
+                                let _ = fs::remove_file(p);
+                            }
+                        }
+                        fs::rename(backup, src).map_err(|err| format!("{e}: {err}"))?;
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        "choose" => {
+            let paths = payload["paths"].as_array().ok_or("Нет выбора")?;
+            for v in paths {
+                let p = v.as_str().ok_or("Путь")?;
+                if !manifest.files.iter().any(|f| f.optional && f.path == p) {
+                    return Err("Список изменился".into());
+                }
+                if !selected.contains(p) && pack_path(root, p)?.exists() {
+                    return Err(format!("Личный файл уже существует: {p}"));
+                }
+                selected.insert(p.to_owned());
+            }
+            store::write_json_atomic(&pref(&state.paths), &selected)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         "list" => {}
         "optional" => {
             if !manifest.files.iter().any(|f| f.path == path && f.optional) {
@@ -501,7 +882,14 @@ pub async fn pack_action(
         }
         "install" => {
             let c = client()?;
-            let items = plan(&c, text(&payload, "project"), &game(&state)).await?;
+            let items = plan(
+                &c,
+                text(&payload, "project"),
+                &game(&state),
+                kind(&payload),
+                text(&payload, "version"),
+            )
+            .await?;
             if payload["plan"] != json!(items) {
                 return Err("Список файлов изменился. Откройте карточку заново.".into());
             }
@@ -514,22 +902,75 @@ pub async fn pack_action(
 
 #[cfg(test)]
 mod tests {
- use super::*;
- #[test]
- fn only_pack_locations() {
-  for path in ["mods/A.jar","shaderpacks/Test.zip","resourcepacks/a.zip","config/a.json"] {assert!(valid(path));}
-  for path in ["mods/../test.jar","mods/CON.jar","config/x.exe","config/../../x.json","shaderpacks/a.jar","server.properties"] {assert!(!valid(path));}
- }
- #[tokio::test]
- #[ignore="Uses Modrinth network API"]
- async fn modrinth_live() {
-  let c=client().unwrap();
-  let items=plan(&c,"AANobbMI","26.3").await.unwrap();
-  assert!(!items.is_empty());
-  let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-  let m=ClientManifest{version:String::new(),files:Vec::new()};
-  assert!(install(&root,&m,items.clone(),&c,None).await.unwrap()>0);
-  assert_eq!(install(&root,&m,items,&c,None).await.unwrap(),0);
-  fs::remove_dir_all(root).unwrap();
- }
+    use super::*;
+    #[test]
+    fn versions_match_game_and_loader() {
+        let v = json!({"game_versions":["26.3"],"loaders":["fabric"]});
+        assert!(matches_game(&v, "26.3", "mod"));
+        assert!(!matches_game(&v, "26.2", "mod"));
+        assert!(!matches_game(&v, "26.3", "shader"));
+        assert!(matches_game(
+            &json!({"game_versions":["26.3"],"loaders":["iris"]}),
+            "26.3",
+            "shader"
+        ));
+        assert!(matches_game(
+            &json!({"game_versions":["26.3"],"loaders":["minecraft"]}),
+            "26.3",
+            "resourcepack"
+        ));
+    }
+    #[test]
+    fn backup_follows_new_filename() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(root.join("mods")).unwrap();
+        let file = root.join("mods/old.jar");
+        fs::write(&file, b"abc").unwrap();
+        let saved = stash(&root, &file, "mods/new.jar").unwrap();
+        assert_eq!(
+            fingerprint(&saved),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+        assert_eq!(
+            previous(&root, "mods/new.jar"),
+            Some(("mods/old.jar".into(), saved))
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn only_pack_locations() {
+        for path in [
+            "mods/A.jar",
+            "shaderpacks/Test.zip",
+            "resourcepacks/a.zip",
+            "config/a.json",
+        ] {
+            assert!(valid(path));
+        }
+        for path in [
+            "mods/../test.jar",
+            "mods/CON.jar",
+            "config/x.exe",
+            "config/../../x.json",
+            "shaderpacks/a.jar",
+            "server.properties",
+        ] {
+            assert!(!valid(path));
+        }
+    }
+    #[tokio::test]
+    #[ignore = "Uses Modrinth network API"]
+    async fn modrinth_live() {
+        let c = client().unwrap();
+        let items = plan(&c, "AANobbMI", "26.3", "mod", "").await.unwrap();
+        assert!(!items.is_empty());
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let m = ClientManifest {
+            version: String::new(),
+            files: Vec::new(),
+        };
+        assert!(install(&root, &m, items.clone(), &c, None).await.unwrap() > 0);
+        assert_eq!(install(&root, &m, items, &c, None).await.unwrap(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
 }

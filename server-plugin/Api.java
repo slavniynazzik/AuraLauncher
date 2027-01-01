@@ -322,6 +322,22 @@ final class Api {
         if(!a.uuid.equals(allowed.get(a.name))) throw new SecurityException();
         switch(route) {
             case "POST /v1/auth/logout": sessions.remove(token); return Map.of();
+            case "POST /v1/library": {
+                String name="library-"+UUID.fromString(a.uuid)+".json";
+                var prefs=((JsonElement)data(name,"{\"favorites\":[]}")).getAsJsonObject();
+                var ids=prefs.getAsJsonArray("favorites");
+                String id=field(body,"favorite"),seen=field(body,"seen");
+                if(!id.isEmpty()){
+                    if(!id.matches("[A-Za-z0-9]{1,64}"))throw new IllegalArgumentException();
+                    ids.remove(new JsonPrimitive(id));
+                    if(body.get("enabled").getAsBoolean())ids.add(id);
+                    if(ids.size()>100)throw new Conflict("Не больше 100 избранных проектов");
+                }
+                if(seen.matches("[a-f0-9]{12}"))prefs.addProperty("seen",seen);
+                if(!id.isEmpty()||!seen.isEmpty())saveJson(name,prefs);
+                if(clientFolder!=null)prefs.add("catalog",clientFolder.manifest(true));
+                return prefs;
+            }
             case "GET /v1/client/manifest": return clientFolder!=null ? clientFolder.manifest("1".equals(field(body,"catalog"))) : data("manifest.json","{\"version\":\"26.3\",\"files\":[]}");
             case "PATCH /v1/profile":
                 String skin=body.has("skinUrl")?field(body,"skinUrl"):a.skinUrl;
@@ -468,11 +484,12 @@ final class Api {
                     Files.copy(file,x.getResponseBody());
                     return;
                 }
-                if(route.contains(" /v1/admin/") || route.equals("PATCH /v1/profile") || route.equals("GET /v1/client/manifest")) checkVersion(sessions.get(token));
+                if(route.contains(" /v1/admin/") || route.equals("PATCH /v1/profile") || route.equals("POST /v1/library") || route.equals("GET /v1/client/manifest")) checkVersion(sessions.get(token));
                 if(route.contains(" /v1/admin/")) requireAdmin(token);
                 int max=switch(route) {
                     case "POST /v1/admin/client-files" -> 45*1024*1024;
                     case "POST /v1/admin/news" -> 128*1024;
+                    case "POST /v1/admin/library" -> 131072;
                     default -> 8192;
                 };
                 byte[] raw=x.getRequestBody().readNBytes(max+1);
@@ -525,6 +542,8 @@ final class Api {
                         if(e.getCause() instanceof SecurityException denied) throw denied;
                         throw e;
                     }
+                } else if(route.equals("POST /v1/admin/library")) {
+                    result=clientFolder.manage(body);
                 } else if(route.equals("POST /v1/admin/server-files")) {
                     Path plugins=dir.toAbsolutePath().normalize().getParent();
                     if(!plugins.getFileName().toString().equals("plugins")) throw new IllegalArgumentException();
