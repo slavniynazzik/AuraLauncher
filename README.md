@@ -8,7 +8,7 @@
 
 **AuraLauncher** — лаунчер сервера AuraCraft для Windows x64. Он готовит Minecraft 26.3 с Fabric, загружает моды и ресурспаки и добавляет AuraCraft в список серверов. На главной видны новости, онлайн, пинг и игровая статистика. В разделе «Карта мира» можно открыть BlueMap, переключиться между мирами и развернуть карту на весь экран.
 
-**[Установщик Windows x64](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.11.1/AuraLauncher_1.11.1_x64-setup.exe)** · [Portable ZIP](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.11.1/AuraLauncher-1.11.1-x64-portable.zip) · [Релиз 1.11.1](https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.11.1) · [История изменений](CHANGELOG.md)
+**[Установщик Windows x64](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.11.2/AuraLauncher_1.11.2_x64-setup.exe)** · [Portable ZIP](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.11.2/AuraLauncher-1.11.2-x64-portable.zip) · [Релиз 1.11.2](https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.11.2) · [История изменений](CHANGELOG.md)
 
 ## Установка
 
@@ -36,7 +36,7 @@ AuraBridge 1.11.0 запоминает вход на срок до семи су
 
 В «Загрузках» нажмите **Обновить сборку**, чтобы скачать файлы без запуска Minecraft. При нажатии «Играть» проверка выполняется автоматически. Администратор публикует моды и ресурспаки в проводнике клиента. Для файлов AuraBridge проверяются размер и SHA-256 из адреса файла. Содержимое манифеста устанавливается в папки `mods` и `resourcepacks` игрового экземпляра. Ресурспак при необходимости включите в настройках Minecraft. После синхронизации лаунчер удаляет из сборки пути, исключённые из предыдущего манифеста. Храните личные файлы под отдельными именами.
 
-С версии 1.8.3 лаунчер сравнивает релиз GitHub с фактической версией сборки. Версии до 1.7.0 нужно обновить вручную один раз. В Windows x64 лаунчер проверяет GitHub при запуске. Можно повторить проверку в «Загрузках». Когда появится сообщение о готовности обновления, закройте приложение и откройте его снова. Для замены EXE нужны права на запись в его папку. При проблемах с сетью можно пользоваться текущей версией.
+С версии 1.8.3 лаунчер сравнивает релиз GitHub с фактической версией сборки. Версии до 1.7.0 нужно обновить вручную один раз. В Windows x64 лаунчер проверяет GitHub при запуске. Можно повторить проверку в «Загрузках». С версии 1.11.2 кнопка «Проверить обновления» устанавливает доступную версию и перезапускает лаунчер. Фоновая проверка не прерывает работу. Во время игры перезапуск недоступен. Для замены EXE нужны права на запись в его папку. При проблемах с сетью можно пользоваться текущей версией.
 
 ## Возможности
 
@@ -107,7 +107,7 @@ pnpm test           # Vitest: zod-схемы и адаптер AuraBridge
 cargo test --workspace   # Rust-тесты (крейты + ядро лаунчера)
 ```
 
-`pnpm build` / `pnpm package` кладут установщик в `target/x86_64-pc-windows-msvc/release/bundle/nsis/AuraLauncher_1.11.1_x64-setup.exe` (при сборке через портативный `cargo-xwin`; при нативном тулчейне — `target/release/bundle/nsis/`).
+`pnpm build` / `pnpm package` кладут установщик в `target/x86_64-pc-windows-msvc/release/bundle/nsis/AuraLauncher_1.11.2_x64-setup.exe` (при сборке через портативный `cargo-xwin`; при нативном тулчейне — `target/release/bundle/nsis/`).
 
 Если `cargo-xwin` используется в окружении без MSVC, тесты собираются командой `cargo xwin test --workspace --no-run --target x86_64-pc-windows-msvc`; готовые test-exe из `target/x86_64-pc-windows-msvc/debug/` запускаются напрямую (запуск через wine-раннер cargo-xwin на Windows не работает).
 

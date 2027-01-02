@@ -294,6 +294,7 @@ impl LauncherService {
 
     pub async fn start_mode(self:&Arc<Self>,mode:&'static str)->Result<(),String>{
         let _pack = self.pack_lock.try_lock().map_err(|_| "Дождитесь изменения сборки".to_string())?;
+        if crate::updates::restarting() { return Err("Лаунчер перезапускается".into()); }
         {
             let mut inner = self
                 .inner

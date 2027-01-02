@@ -810,6 +810,7 @@ pub async fn pack_action(
         .pack_lock
         .try_lock()
         .map_err(|_| "Дождитесь завершения операции")?;
+    if crate::updates::restarting() { return Err("Лаунчер перезапускается".into()); }
     let action = text(&payload, "action");
     if action != "list"
         && !matches!(

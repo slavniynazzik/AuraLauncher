@@ -76,7 +76,7 @@ pub fn run() {
 
             app.manage(state);
             app.manage(launcher);
-            updates::update_status(false);
+            updates::background_check();
             Ok(())
         })
         .on_page_load(|webview, payload| {

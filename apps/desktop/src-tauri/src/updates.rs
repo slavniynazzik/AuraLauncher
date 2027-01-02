@@ -1,5 +1,8 @@
 //! Only signed, stable Windows builds from this project's releases are accepted.
-use aura_shared::APP_VERSION;
+use aura_shared::{APP_VERSION, LaunchStatus};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use tauri::Manager;
+use crate::launcher::LauncherService;
 use ring::signature::{UnparsedPublicKey, ED25519};
 use semver::Version;
 use sha2::{Digest, Sha256};
@@ -85,20 +88,69 @@ async fn check() -> Result<String, &'static str> {
     Ok(String::new())
 }
 
+static RESTARTING: AtomicBool = AtomicBool::new(false);
+
+pub fn restarting() -> bool {
+    RESTARTING.load(Ordering::Acquire)
+}
+
+fn can_install(status: LaunchStatus) -> bool {
+    matches!(status, LaunchStatus::Idle | LaunchStatus::Error)
+}
+
+fn install_and_restart(app: &tauri::AppHandle) -> Result<(), &'static str> {
+    let launcher = app.state::<Arc<LauncherService>>();
+    // Serialize the final check and swap with game launch and pack edits.
+    let _guard = launcher.pack_lock.try_lock().map_err(|_| "Дождитесь изменения сборки")?;
+    if !can_install(launcher.get_state().status) {
+        return Err("Сначала закройте Minecraft или дождитесь завершения загрузки");
+    }
+    let mut pending = READY.lock().unwrap();
+    let (_, bytes) = pending.as_ref().ok_or("Обновление недоступно")?;
+    let exe = std::env::current_exe().map_err(|_| "Не найден файл лаунчера")?;
+    replace(&exe, bytes).map_err(|_| "Не удалось заменить EXE. Проверьте права на запись в папку лаунчера")?;
+    *pending = None;
+    RESTARTING.store(true, Ordering::Release);
+    drop(pending);
+    drop(_guard);
+    app.request_restart();
+    Ok(())
+}
+
+pub fn background_check() {
+    start_check(None);
+}
+
 #[tauri::command]
-pub fn update_status(refresh: bool) -> String {
+pub fn update_status(app: tauri::AppHandle, refresh: bool) -> String {
+    start_check(refresh.then_some(app))
+}
+
+fn start_check(manual: Option<tauri::AppHandle>) -> String {
     if !cfg!(all(windows, target_arch = "x86_64", not(debug_assertions))) {
         return "Обновления доступны в выпуске Windows x64".into();
     }
     let mut status = STATUS.lock().unwrap();
-    if (refresh || status.is_empty())
+    if restarting() { return "Перезапуск лаунчера…".into(); }
+    if (manual.is_some() || status.is_empty())
         && status.as_str() != CHECKING
     {
         *status = CHECKING.into();
-        tauri::async_runtime::spawn(async {
-            let result = check().await;
+        tauri::async_runtime::spawn(async move {
+            let cached = READY.lock().unwrap().is_some();
+            let result = if cached { Ok(String::new()) } else { check().await };
+            if let Some(app) = manual {
+                if result.is_ok() && READY.lock().unwrap().is_some() {
+                    let message = match install_and_restart(&app) {
+                        Ok(()) => "Перезапуск лаунчера…".to_string(),
+                        Err(error) => format!("{error}. Обновление готово к установке."),
+                    };
+                    *STATUS.lock().unwrap() = message;
+                    return;
+                }
+            }
             let ready = READY.lock().unwrap().as_ref().map(|(v, _)| {
-                format!("Версия {v} загружена. Закройте лаунчер и откройте его снова.")
+                format!("Версия {v} загружена. Обновление готово к установке.")
             });
             *STATUS.lock().unwrap() = match (result, ready) {
                 (Err(e), Some(note)) => format!("{e}. {note}"),
@@ -153,6 +205,15 @@ pub fn install_on_exit() {
 mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+    #[test]
+    fn manual_restart_requires_an_idle_game() {
+        for status in [LaunchStatus::Preparing, LaunchStatus::Downloading, LaunchStatus::Launching,
+                       LaunchStatus::Running, LaunchStatus::Stopping] {
+            assert!(!can_install(status));
+        }
+        assert!(can_install(LaunchStatus::Idle));
+        assert!(can_install(LaunchStatus::Error));
+    }
     #[test]
     fn version_matches_build_and_never_downgrades() {
         assert_eq!(APP_VERSION, env!("CARGO_PKG_VERSION"));

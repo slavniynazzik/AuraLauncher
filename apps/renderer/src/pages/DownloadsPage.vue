@@ -5,10 +5,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { cleanError, showToast, isBusy, play, setPage, state, stopGame } from '../app/store';
 
 const updater = ref('');
+const checking = computed(() => !updater.value || updater.value === 'Проверка GitHub…' || updater.value === 'Перезапуск лаунчера…');
+const updateReady = computed(() => updater.value.includes('Обновление готово к установке.'));
 let timer: ReturnType<typeof setTimeout> | undefined;
 let closed = false;
 async function checkUpdates(refresh = false) {
   clearTimeout(timer);
+  if (refresh) updater.value = 'Проверка GitHub…';
   try {
     updater.value = await invoke<string>('update_status', { refresh });
     if (!closed && updater.value === 'Проверка GitHub…') {
@@ -154,9 +157,10 @@ onMounted(scrollToBottom);
       </section>
       <section class="info-card">
         <h3>AuraLauncher · {{ state.appVersion }}</h3>
-        <p>{{ updater || 'Проверка GitHub…' }}</p>
-        <button class="sync-btn" type="button" :disabled="updater === 'Проверка GitHub…'" @click="checkUpdates(true)">
-          <AuraIcon name="refresh" :size="16" /> Проверить обновления
+        <p aria-live="polite">{{ updater || 'Проверка GitHub…' }}</p>
+        <p>{{ active ? 'Обновление доступно после завершения игры или загрузки.' : 'Если есть новая версия, лаунчер установит её и перезапустится.' }}</p>
+        <button class="sync-btn" type="button" :disabled="active || checking" @click="checkUpdates(true)">
+          <AuraIcon name="refresh" :size="16" /> {{ updateReady ? 'Обновить и перезапустить' : 'Проверить обновления' }}
         </button>
       </section>
     </div>
