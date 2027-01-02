@@ -1,6 +1,6 @@
 {
   "name": "@aura/renderer",
-  "version": "1.9.1",
+  "version": "1.11.0",
   "private": true,
   "type": "module",
   "scripts": {

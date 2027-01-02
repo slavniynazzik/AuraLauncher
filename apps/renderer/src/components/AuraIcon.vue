@@ -8,6 +8,7 @@ interface IconDef {
 }
 
 const ICONS: Record<string, IconDef> = {
+  map: { paths: ['M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3z','M9 2v17M15 5v17'] },
   cube: { paths: ['M12 2 3 7v10l9 5 9-5V7z','M3 7l9 5 9-5M12 12v10M7.5 4.5l9 5'] },
   home: { paths: ['M3 10.5 12 3l9 7.5', 'M5 9.5V21h14V9.5', 'M9.5 21v-6h5v6'] },
   news: { paths: ['M4 5h13v14H4z', 'M17 9h3v8a2 2 0 0 1-2 2', 'M7 9h7', 'M7 13h7', 'M7 17h4'] },

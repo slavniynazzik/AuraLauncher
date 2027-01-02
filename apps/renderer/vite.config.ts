@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import vue from '@vitejs/plugin-vue2';
@@ -13,21 +14,9 @@ function cspPlugin(): Plugin {
     name: 'aura-csp',
     transformIndexHtml(html, ctx) {
       const dev = Boolean(ctx.server);
-      const ipc = "ipc: http://ipc.localhost";
-      const policy = [
-        "default-src 'self'",
-        dev ? "script-src 'self' 'unsafe-inline'" : "script-src 'self'",
-        "style-src 'self' 'unsafe-inline'",
-        "img-src 'self' data: https://cdn.modrinth.com",
-        "font-src 'self' data:",
-        dev
-          ? `connect-src 'self' https://translate.googleapis.com/translate_a/single ${ipc} ws://localhost:5173 http://localhost:5173`
-          : `connect-src 'self' https://translate.googleapis.com/translate_a/single ${ipc}`,
-        "object-src 'none'",
-        "base-uri 'none'",
-        "form-action 'none'",
-        "frame-src 'none'",
-      ].join('; ');
+      const config = new URL('../desktop/src-tauri/tauri.conf.json', import.meta.url);
+      const { security } = JSON.parse(readFileSync(config, 'utf8')).app;
+      const policy = dev ? security.devCsp : security.csp;
       return html.replace('__AURA_CSP__', policy);
     },
   };

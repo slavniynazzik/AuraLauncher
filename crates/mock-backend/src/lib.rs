@@ -69,6 +69,8 @@ fn default_server() -> ServerInfo {
 
 fn player(name: &str, role: &str, hours: f64, hue: f64, online: bool) -> PlayerInfo {
     PlayerInfo {
+        ping_ms: None,
+        skin: None,
         name: name.to_string(),
         role: role.to_string(),
         hours,

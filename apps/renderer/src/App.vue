@@ -9,6 +9,7 @@ import TopBar from './components/TopBar.vue';
 import AdminPage from './pages/AdminPage.vue';
 import PackPage from './pages/PackPage.vue';
 import DownloadsPage from './pages/DownloadsPage.vue';
+import MapPage from './pages/MapPage.vue';
 import HomePage from './pages/HomePage.vue';
 import NewsPage from './pages/NewsPage.vue';
 import ProfilePage from './pages/ProfilePage.vue';
@@ -54,6 +55,7 @@ function onToastInput(value: boolean): void {
 
           <template v-else>
             <HomePage v-if="state.page === 'home'" />
+            <MapPage v-else-if="state.page === 'map'" />
             <NewsPage v-else-if="state.page === 'news'" />
             <PackPage v-else-if="state.page === 'pack'" />
             <DownloadsPage v-else-if="state.page === 'downloads'" />

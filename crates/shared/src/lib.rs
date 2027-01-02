@@ -75,6 +75,10 @@ pub struct Session {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerInfo {
+    #[serde(default)]
+    pub ping_ms: Option<u32>,
+    #[serde(default)]
+    pub skin: Option<String>,
     pub name: String,
     pub role: String,
     pub hours: f64,

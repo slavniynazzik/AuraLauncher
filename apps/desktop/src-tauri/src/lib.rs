@@ -3,6 +3,7 @@ pub mod backend;
 pub mod channels;
 pub mod launcher;
 mod pal;
+mod live;
 mod updates;
 mod pack;
 mod servers;
@@ -102,6 +103,9 @@ pub fn run() {
             app::auth_logout,
             app::auth_refresh,
             app::server_refresh,
+            live::game_ping,
+            live::map_worlds,
+            live::live_server,
             app::settings_update,
             app::admin_invite,
             app::admin_player,

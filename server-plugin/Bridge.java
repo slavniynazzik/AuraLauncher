@@ -119,6 +119,24 @@ public final class Bridge extends JavaPlugin {
         return result;
     }
 
+    private static String skin(org.bukkit.entity.Player player) {
+        try {
+            var url=player.getPlayerProfile().getTextures().getSkin();
+            if(url!=null && "textures.minecraft.net".equalsIgnoreCase(url.getHost())
+                && url.getPath().matches("/texture/[a-f0-9]{32,64}"))
+                return url.getPath().substring(9);
+        } catch(RuntimeException | LinkageError ignored) { }
+        return "";
+    }
+
+    private static boolean publiclyVisible(org.bukkit.entity.Player player) {
+        if(!player.isVisibleByDefault() || player.isInvisible() ||
+            player.getMetadata("vanished").stream().anyMatch(value->value.asBoolean())) return false;
+        for(var viewer:Bukkit.getOnlinePlayers())
+            if(viewer!=player && !viewer.canSee(player)) return false;
+        return true;
+    }
+
     void snapshot() {
         var allowed=new HashMap<String,String>();
         var entries=new ArrayList<Object>();
@@ -136,7 +154,8 @@ public final class Bridge extends JavaPlugin {
         var players=new ArrayList<Object>();
         var pings=new ArrayList<Object>();
         for(var p:Bukkit.getOnlinePlayers()) {
-            players.add(Map.of("name",p.getName(),"role","Игрок","online",true,"hue",180,
+            if(!publiclyVisible(p)) continue;
+            players.add(Map.of("skin",skin(p),"pingMs",Math.max(0,p.getPing()),"name",p.getName(),"role","Игрок","online",true,"hue",180,
                 "hours",p.getStatistic(Statistic.PLAY_ONE_MINUTE)/72000.0));
             pings.add(Map.of("name",p.getName(),"pingMs",p.getPing()));
         }

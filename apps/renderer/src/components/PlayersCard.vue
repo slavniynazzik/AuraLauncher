@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import Avatar from './Avatar.vue';
+import SkinHead from './SkinHead.vue';
+import { quality } from '../app/live';
 import { formatCount } from '../app/format';
 import { state } from '../app/store';
 
 const expanded = ref(false);
 
 const players = computed(() => {
-  const list = [...(state.server?.players ?? [])];
-  return list.sort((a, b) => Number(b.online) - Number(a.online));
+  return (state.server?.players ?? []).filter(p => p.online);
 });
 
 const visible = computed(() => (expanded.value ? players.value : players.value.slice(0, 5)));
@@ -24,18 +24,17 @@ const onlineLabel = computed(() => {
   <section class="players-card">
     <div v-if="players.length" id="players-list" class="list">
       <div v-for="player in visible" :key="player.name" class="player-row">
-        <Avatar :name="player.name" :hue="player.hue" :size="38" />
+        <span class="status on" /><SkinHead :key="player.skin || player.name" :skin="player.skin" />
         <div class="who">
           <strong>{{ player.name }}</strong>
           <span>{{ player.role }}</span>
         </div>
         <div class="meta">
-          <span class="hours">{{ formatCount(player.hours) }} ч</span>
-          <span class="status" :class="{ on: player.online }">{{ player.online ? 'в игре' : 'офлайн' }}</span>
+          <span class="hours" :style="{ color: quality(player.pingMs ?? null).color }">{{ player.pingMs == null ? '—' : player.pingMs + ' мс' }}</span>
         </div>
       </div>
     </div>
-    <div v-else class="empty">Список игроков появится, когда сервер будет на связи.</div>
+    <div v-else class="empty">{{ state.server ? 'Сейчас никто не играет' : 'Нет связи с AuraBridge' }}</div>
 
     <button
       v-if="players.length > 5"
@@ -45,7 +44,7 @@ const onlineLabel = computed(() => {
       :aria-expanded="expanded ? 'true' : 'false'"
       @click="expanded = !expanded"
     >
-      {{ expanded ? 'Свернуть' : `Показать всех (${onlineLabel})` }}
+      {{ expanded ? 'Свернуть' : `Все игроки → (${onlineLabel})` }}
     </button>
   </section>
 </template>

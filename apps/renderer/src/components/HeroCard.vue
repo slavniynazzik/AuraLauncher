@@ -3,8 +3,10 @@ import { computed, nextTick, reactive, ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import AuraIcon from './AuraIcon.vue';
 import HeroArt from './HeroArt.vue';
-import { showToast, isBusy, play, refreshServer, state, stopGame, submitLogin, submitRegister } from '../app/store';
+import { quality, useLive } from '../app/live';
+import { setPage, showToast, isBusy, play, refreshServer, state, stopGame, submitLogin, submitRegister } from '../app/store';
 
+const { ping, measured, bridge } = useLive();
 async function openTelegram() {
   try { await invoke('open_telegram'); }
   catch { showToast('Не удалось открыть Telegram', 'error'); }
@@ -134,7 +136,12 @@ async function onLogin(): Promise<void> {
             {{ server?.tags?.[0] ?? 'Fabric' }}
           </span>
           <span class="chip">{{ server?.version ?? state.config.version }}</span>
-          <span v-if="server" class="chip">
+          <span class="chip" :title="'Minecraft · ' + quality(ping).label">
+            <i class="signal" :style="{ background: quality(ping).color }" />
+            {{ !measured ? 'Проверка…' : ping == null ? 'Игра недоступна' : ping + ' мс' }}
+          </span>
+          <button type="button" class="chip map-link" @click="setPage('map')"><AuraIcon name="map" :size="14" /> Карта мира</button>
+          <span v-if="server" class="chip" title="AuraBridge доступен">
             <span class="live" />
             {{ server.online }} / {{ server.maxOnline }} онлайн
           </span>
@@ -151,7 +158,7 @@ async function onLogin(): Promise<void> {
         </template>
         <template v-else>
           <h1 class="title">AuraCraft</h1>
-          <p class="tagline">Сервер недоступен</p>
+          <p class="tagline">{{ bridge === false ? 'AuraBridge недоступен' : 'Проверяем AuraBridge…' }}</p>
           <p class="desc">Не удалось получить данные сервера. Проверьте подключение или адрес API в настройках.</p>
           <div class="hero-actions">
             <button class="play-btn" type="button" @click="refreshServer">
@@ -347,6 +354,8 @@ async function onLogin(): Promise<void> {
   gap: 7px;
   animation: rise-in 0.5s var(--ease) both;
 }
+.signal { width:8px; height:8px; border-radius:50%; }
+.map-link:hover { background:#762236; }
 .chips {
   display: flex;
   flex-wrap: wrap;

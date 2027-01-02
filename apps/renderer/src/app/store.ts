@@ -21,7 +21,7 @@ import {
   type Whitelist,
 } from '@aura/shared';
 
-export type PageId = 'pack' | 'home' | 'news' | 'downloads' | 'settings' | 'profile' | 'admin';
+export type PageId = 'map' | 'pack' | 'home' | 'news' | 'downloads' | 'settings' | 'profile' | 'admin';
 
 export interface Toast {
   id: number;

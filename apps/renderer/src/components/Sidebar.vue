@@ -6,6 +6,7 @@ import { isAdmin, isBusy, logout, setPage, state, type PageId } from '../app/sto
 
 const baseItems: Array<{ id: PageId; icon: string; label: string }> = [
   { id: 'home', icon: 'home', label: 'Главная' },
+  { id: 'map', icon: 'map', label: 'Карта мира' },
   { id: 'news', icon: 'news', label: 'Новости' },
   { id: 'pack', icon: 'cube', label: 'Моя сборка · Modrinth' },
   { id: 'downloads', icon: 'download', label: 'Загрузки и лог' },
@@ -366,5 +367,10 @@ function closeMenu(returnFocus = false): void {
 }
 .account [data-tip]::after {
   display: none;
+}
+@media (max-height: 700px) {
+  .nav { gap:3px }
+  .nav-btn { height:38px; width:38px }
+  .sidebar { gap:6px; padding-block:8px }
 }
 </style>
