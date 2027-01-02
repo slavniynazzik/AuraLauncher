@@ -24,6 +24,11 @@ use crate::state::{load_initial_state, AppState};
 /// in debug runs), so a stray link cannot load remote content inside the shell.
 fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("aura-navigation-guard")
+        // Tauri's global freezePrototype also freezes BlueMap's own realm in WebView2.
+        // Preserve the guard in the shell and every frame except the sandboxed map.
+        .js_init_script_on_all_frames(
+            "if (window === window.top || location.origin !== 'http://1.msk.game.apexnodes.xyz:23439') { Object.freeze(Object.prototype); }",
+        )
         .on_navigation(|_webview, url| match url.scheme() {
             "about" => url.path() == "blank",
             "tauri" => url.host_str() == Some("localhost"),

@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const APP_NAME = 'AuraLauncher';
 /** Kept in sync with the root package.json; used for UI and the launcher_version JVM property. */
-export const APP_VERSION = '1.11.0';
+export const APP_VERSION = '1.11.1';
 export const DEFAULT_SERVER_VERSION = '26.3';
 export const DEFAULT_JAVA_MAJOR = 25;
 export const MIN_MEMORY_MB = 1024;

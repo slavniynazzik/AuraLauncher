@@ -1,6 +1,6 @@
 [package]
 name = "aura-launcher"
-version = "1.11.0"
+version = "1.11.1"
 description = "AuraLauncher desktop application (Tauri 2 + Rust core)"
 authors = ["AuraCraft"]
 edition.workspace = true
