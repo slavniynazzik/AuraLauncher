@@ -2,7 +2,6 @@ package ru.aura;
 
 import com.bitaspire.pal.PALApi;
 import com.bitaspire.pal.account.PALAccount;
-import com.bitaspire.pal.auth.AuthSource;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.*;
@@ -13,7 +12,6 @@ import java.util.concurrent.CompletionStage;
 final class PalLogin implements Listener {
     private final Bridge plugin;
     private final Api api;
-    private final Set<UUID> automatic=new HashSet<>();
     PalLogin(Bridge plugin,Api api) { this.plugin=plugin; this.api=api; }
 
     static org.bukkit.command.Command palCommand() {
@@ -77,10 +75,9 @@ final class PalLogin implements Listener {
                     && account.getStatus()==PALAccount.Status.REGISTERED;
             }).thenAccept(ok->{
                 if(ok && plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin,()->{
-                    if(!api.sessions.containsValue(session) || !current(player) || pal.getSessionService().isAuthenticated(id)) return;
+                    if(session.accessUntil()<=System.currentTimeMillis() || !api.sessions.containsValue(session) || !current(player) || pal.getSessionService().isAuthenticated(id)) return;
                     var command=palCommand();
                     if(command==null) {plugin.getLogger().warning("PAL command unavailable");return;}
-                    automatic.add(id);
                     command.execute(Bukkit.getConsoleSender(),"pal",new String[]{"force-login",player.getName()});
                     Bukkit.getScheduler().runTaskLater(plugin,()->{
                         if(current(player) && pal.getSessionService().isAuthenticated(id))
@@ -97,9 +94,10 @@ final class PalLogin implements Listener {
     @EventHandler(priority=EventPriority.LOWEST)
     public void quit(PlayerQuitEvent event) {
         UUID id=event.getPlayer().getUniqueId();
-        if(!automatic.remove(id) || !PALApi.isInitialized()) return;
+        // Game authentication is connection-scoped, even for the same IP and nickname.
+        // A launcher refresh token is independent of PAL's in-game session.
+        if(!PALApi.isInitialized())return;
         var sessions=PALApi.instance().getSessionService();
-        if(sessions.getSession(id).filter(s->s.getSource()==AuthSource.ADMIN).isPresent())
-            sessions.invalidate(id);
+        if(sessions.getSession(id).isPresent())sessions.invalidate(id);
     }
 }

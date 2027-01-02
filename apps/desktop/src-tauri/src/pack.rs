@@ -656,6 +656,150 @@ async fn install(
     Ok(added.len())
 }
 
+// Snapshots reference immutable copies. Never follow a user-created link into another directory.
+type Index = std::collections::BTreeMap<String, String>;
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Change {
+    before: Index,
+    after: Index,
+    selected: HashSet<String>,
+    current: HashSet<String>,
+    version: String,
+}
+fn directory(root: &Path, name: &str) -> Res<std::path::PathBuf> {
+    let p = root.join(name);
+    fs::create_dir_all(&p).map_err(|e| e.to_string())?;
+    let m = fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return Err("Ссылка в папке копий".into());
+        }
+    }
+    if !m.is_dir() {
+        return Err("Папка копий недоступна".into());
+    }
+    Ok(p)
+}
+fn local_path(root: &Path, name: &str) -> Res<std::path::PathBuf> {
+    let path = name.strip_suffix(".disabled").unwrap_or(name);
+    if !valid(path) || path.starts_with("config/") {
+        return Err("Недопустимый путь восстановления".into());
+    }
+    let p = pack_path(root, path)?;
+    Ok(if name == path { p } else { disabled(&p) })
+}
+fn snapshot(root: &Path, m: &ClientManifest, copy: Option<&Path>, manual: bool) -> Res<Index> {
+    let mut result = Index::new();
+    for row in files(root)? {
+        let path = text(&row, "path");
+        if protected(m, path) || (manual && !path.starts_with("mods/")) {
+            continue;
+        }
+        let name = if row["enabled"] == true {
+            path.to_owned()
+        } else {
+            format!("{path}.disabled")
+        };
+        let hash = text(&row, "sha1");
+        if hash.len() != 40 {
+            return Err(format!("Не удалось прочитать {path}"));
+        }
+        if let Some(folder) = copy {
+            let target = folder.join(if manual {
+                name.trim_start_matches("mods/")
+            } else {
+                hash
+            });
+            if !target.exists() {
+                let src = local_path(root, &name)?;
+                let mut out = fs::File::create_new(&target).map_err(|e| e.to_string())?;
+                std::io::copy(
+                    &mut fs::File::open(src).map_err(|e| e.to_string())?,
+                    &mut out,
+                )
+                .map_err(|e| e.to_string())?;
+                out.sync_all().map_err(|e| e.to_string())?;
+            }
+            if !fs::symlink_metadata(&target).is_ok_and(|m| m.is_file())
+                || fingerprint(&target) != hash
+            {
+                return Err("Не удалось проверить резервную копию".into());
+            }
+        }
+        result.insert(name, hash.into());
+    }
+    Ok(result)
+}
+async fn undo(paths: &AppPaths, m: &ClientManifest, selected: &HashSet<String>) -> Res<bool> {
+    let base = directory(&paths.user_data, "recovery")?;
+    let file = base.join("last.json");
+    let change = store::read_json::<Change>(&file)
+        .await
+        .ok_or("Нет сохранённых изменений")?;
+    let root = &paths.instance_dir;
+    if change.version != m.version
+        || &change.current != selected
+        || snapshot(root, m, None, false)? != change.after
+    {
+        return Err("Файлы или манифест изменились после операции. Откат отменён.".into());
+    }
+    let blobs = directory(&base, "objects")?;
+    let mut restore = Vec::new();
+    for (name, hash) in &change.before {
+        if change.after.get(name) == Some(hash) {
+            continue;
+        }
+        let p = local_path(root, name)?;
+        if protected(m, name.trim_end_matches(".disabled"))
+            || hash.len() != 40
+            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("Запрещённый путь".into());
+        }
+        let src = blobs.join(hash);
+        if !fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) || fingerprint(&src) != *hash {
+            return Err("Копия повреждена".into());
+        }
+        restore.push((src, p));
+    }
+    let save = directory(root, &format!(".aura-undo-{}", uuid::Uuid::new_v4()))?;
+    let mut moved = Vec::new();
+    let mut created = Vec::new();
+    let result: Res<()> = async {
+        for (name, hash) in &change.after {
+            if change.before.get(name) == Some(hash) {
+                continue;
+            }
+            let src = local_path(root, name)?;
+            let target = save.join(name.replace('/', "_"));
+            fs::rename(&src, &target).map_err(|e| e.to_string())?;
+            moved.push((src, target));
+        }
+        for (src, p) in restore {
+            write_new(&p, &fs::read(src).map_err(|e| e.to_string())?)?;
+            created.push(p);
+        }
+        store::write_json_atomic(&pref(paths), &change.selected)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = result {
+        for p in created {
+            let _ = fs::remove_file(p);
+        }
+        for (src, target) in moved {
+            let _ = fs::rename(target, src);
+        }
+        return Err(e);
+    }
+    let _ = fs::remove_file(file);
+    Ok(change.selected != change.current)
+}
+
 #[tauri::command]
 pub async fn pack_action(
     state: State<'_, Arc<AppState>>,
@@ -675,6 +819,72 @@ pub async fn pack_action(
     {
         return Err("Сначала закройте Minecraft или дождитесь загрузки".into());
     }
+    if let Some(mode) = ["safe", "repair", "fabric", "check", "server"]
+        .into_iter()
+        .find(|m| *m == action)
+    {
+        drop(_guard);
+        launcher.start_mode(mode).await?;
+        return Ok(json!({"started":true}));
+    }
+    if action == "backup" {
+        let dir = directory(&state.paths.user_data, "backups")?;
+        let location = directory(&dir, &format!("mods-{}", crate::state::now_ms()))?;
+        let applied = store::read_json::<Value>(&state.paths.applied_manifest_file)
+            .await
+            .unwrap_or_default();
+        let server: HashSet<String> = applied["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_ascii_lowercase))
+            .collect();
+        let mut count = 0;
+        for row in files(&state.paths.instance_dir)? {
+            let path = text(&row, "path");
+            if !path.starts_with("mods/") || server.contains(&path.to_ascii_lowercase()) {
+                continue;
+            }
+            let name = if row["enabled"] == true {
+                path.to_string()
+            } else {
+                format!("{path}.disabled")
+            };
+            let src = local_path(&state.paths.instance_dir, &name)?;
+            let target = location.join(name.trim_start_matches("mods/"));
+            fs::copy(src, &target).map_err(|e| e.to_string())?;
+            if text(&row, "sha1").is_empty() || fingerprint(&target) != text(&row, "sha1") {
+                return Err("Проверка резервной копии не пройдена".into());
+            }
+            count += 1;
+        }
+        return Ok(json!({"location":location,"count":count}));
+    }
+    if action == "report" {
+        // Export only fixed fields. Logs may contain credentials, usernames and private URLs.
+        let dir = directory(&state.paths.user_data, "reports")?;
+        let file = dir.join(format!("diagnostic-{}.json", crate::state::now_ms()));
+        let category = match text(&payload, "category") {
+            v @ ("missing" | "version" | "conflict" | "memory" | "java" | "files" | "gpu"
+            | "network") => v,
+            _ => "unknown",
+        };
+        let installed = files(&state.paths.instance_dir).unwrap_or_default();
+        let mods = installed
+            .iter()
+            .filter(|v| text(v, "path").starts_with("mods/"))
+            .collect::<Vec<_>>();
+        let report = json!({"enabledMods":mods.iter().filter(|v|v["enabled"]==true).count(),
+          "disabledMods":mods.iter().filter(|v|v["enabled"]==false).count(),
+          "missingFabricMetadata":mods.iter().filter(|v|v["meta"].is_null()).count(),"launcher":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,
+          "architecture":std::env::consts::ARCH,"memoryMb":state.settings().memory_mb,
+          "category":category,"logLines":launcher.get_logs().len(),"status":launcher.get_state().status,
+          "personalJava":!state.settings().java_path.trim().is_empty()});
+        store::write_json_atomic(&file, &report)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(json!({"location":file}));
+    }
     let session = state.ensure_session_fresh().await?;
     let backend = state.backend();
     let manifest = match backend.get_client_manifest(&session.access_token).await {
@@ -688,6 +898,31 @@ pub async fn pack_action(
     let root = &state.paths.instance_dir;
     let mut selected = choices(&state.paths).await?;
     let path = text(&payload, "path");
+    if action == "undo" {
+        if payload["confirmed"] != true {
+            return Err("Нужно подтверждение отката".into());
+        }
+        let sync = undo(&state.paths, &manifest, &selected).await?;
+        drop(_guard);
+        if sync {
+            launcher.start(true).await?;
+        }
+        return Ok(json!({"started":sync}));
+    }
+    let before = if matches!(
+        action,
+        "install" | "import" | "toggle" | "remove" | "update" | "rollback" | "optional" | "choose"
+    ) {
+        let base = directory(&state.paths.user_data, "recovery")?;
+        let blobs = directory(&base, "objects")?;
+        Some((
+            base,
+            snapshot(root, &manifest, Some(&blobs), false)?,
+            selected.clone(),
+        ))
+    } else {
+        None
+    };
     let mut added = 0;
     match action {
         "audit" => return audit(root, &manifest, &client()?, &game(&state)).await,
@@ -820,9 +1055,6 @@ pub async fn pack_action(
             store::write_json_atomic(&pref(&state.paths), &selected)
                 .await
                 .map_err(|e| e.to_string())?;
-            drop(_guard);
-            launcher.start(true).await?;
-            return Ok(json!({"sync":true}));
         }
         "toggle" | "remove" => {
             if protected(&manifest, path) || path.starts_with("config/") {
@@ -837,6 +1069,11 @@ pub async fn pack_action(
             };
             if !fs::symlink_metadata(src).is_ok_and(|m| m.is_file()) {
                 return Err("Файл изменился. Обновите список.".into());
+            }
+            if let Some(expected) = payload["expectedId"].as_str() {
+                if metadata(src).as_ref().and_then(|v| v["id"].as_str()) != Some(expected) {
+                    return Err("Мод изменился после сбоя. Проверьте сборку.".into());
+                }
             }
             if action == "remove" {
                 let trash = root.join(".aura-removed");
@@ -897,12 +1134,90 @@ pub async fn pack_action(
         }
         _ => return Err("Неизвестная операция".into()),
     }
+    if let Some((base, before, previous)) = before {
+        let after = snapshot(root, &manifest, None, false)?;
+        if before != after || previous != selected {
+            let record = Change {
+                before,
+                after,
+                selected: previous,
+                current: selected.clone(),
+                version: manifest.version.clone(),
+            };
+            store::write_json_atomic(&base.join("last.json"), &record)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    if action == "optional" {
+        drop(_guard);
+        launcher.start(true).await?;
+        return Ok(json!({"sync":true}));
+    }
     Ok(json!({"files":files(root)?,"server":manifest.files,"selected":selected,"added":added}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn undo_preserves_worlds_settings_and_external_changes() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let paths = crate::paths::get_paths_in(root.clone(), root.clone());
+        let game = &paths.instance_dir;
+        for folder in ["mods", "screenshots", "saves/world", "config"] {
+            fs::create_dir_all(game.join(folder)).unwrap();
+        }
+        let keep = [
+            "scores.txt",
+            "saves/world/level.dat",
+            "screenshots/a.png",
+            "config/settings.json",
+            "options.txt",
+        ];
+        for file in keep {
+            fs::write(game.join(file), b"player").unwrap();
+        }
+        let local = game.join("mods/test.jar");
+        let off = disabled(&local);
+        fs::write(&local, b"original").unwrap();
+        let m = ClientManifest {
+            version: "test".into(),
+            files: Vec::new(),
+        };
+        let base = directory(&paths.user_data, "recovery").unwrap();
+        let blobs = directory(&base, "objects").unwrap();
+        let before = snapshot(game, &m, Some(&blobs), false).unwrap();
+        fs::rename(&local, &off).unwrap();
+        let after = snapshot(game, &m, None, false).unwrap();
+        let action = Change {
+            before,
+            after,
+            selected: HashSet::new(),
+            current: HashSet::new(),
+            version: m.version.clone(),
+        };
+        store::write_json_atomic(&base.join("last.json"), &action)
+            .await
+            .unwrap();
+        fs::write(&off, b"manual").unwrap();
+        assert!(undo(&paths, &m, &HashSet::new()).await.is_err());
+        assert_eq!(fs::read(&off).unwrap(), b"manual");
+        fs::write(&off, b"original").unwrap();
+        let manual = directory(&base, "test-copy").unwrap();
+        snapshot(game, &m, Some(&manual), true).unwrap();
+        assert_eq!(
+            fs::read(manual.join("test.jar.disabled")).unwrap(),
+            b"original"
+        );
+        assert!(!undo(&paths, &m, &HashSet::new()).await.unwrap());
+        assert_eq!(fs::read(local).unwrap(), b"original");
+        assert!(!off.exists());
+        for file in keep {
+            assert_eq!(fs::read(game.join(file)).unwrap(), b"player");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn versions_match_game_and_loader() {
         let v = json!({"game_versions":["26.3"],"loaders":["fabric"]});

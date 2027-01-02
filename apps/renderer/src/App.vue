@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LaunchDiagnosis from './components/LaunchDiagnosis.vue'
 import {offer,respond} from './app/library'
 import { onMounted } from 'vue';
 import AuraIcon from './components/AuraIcon.vue';
@@ -34,6 +35,7 @@ function onToastInput(value: boolean): void {
       </div>
 
       <Sidebar />
+      <LaunchDiagnosis/>
 
       <div class="workspace">
         <TopBar />

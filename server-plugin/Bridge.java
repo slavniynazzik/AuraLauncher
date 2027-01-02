@@ -69,7 +69,7 @@ public final class Bridge extends JavaPlugin {
     private Object playerAction(String token,Api.PlayerRequest request) throws Exception {
         snapshot();
         api.requireAdmin(token);
-        String actor=api.sessions.get(token).name();
+        String actor=api.session(token).name();
         OfflinePlayer target=Bukkit.getWhitelistedPlayers().stream()
             .filter(p->request.name().equals(p.getName()) && request.uuid().equals(p.getUniqueId().toString()))
             .findFirst().orElseThrow(()->new Api.Conflict("Обновите белый список"));

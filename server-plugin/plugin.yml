@@ -1,6 +1,6 @@
 name: AuraBridge
 main: ru.aura.Bridge
-version: 1.9.0
+version: 1.9.1
 depend: [PAL]
 api-version: '1.21'
 commands:

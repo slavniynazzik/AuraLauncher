@@ -289,6 +289,10 @@ impl LauncherService {
     }
 
     pub async fn start(self: &Arc<Self>, files_only: bool) -> Result<(), String> {
+        self.start_mode(if files_only {"server"} else {"play"}).await
+    }
+
+    pub async fn start_mode(self:&Arc<Self>,mode:&'static str)->Result<(),String>{
         let _pack = self.pack_lock.try_lock().map_err(|_| "Дождитесь изменения сборки".to_string())?;
         {
             let mut inner = self
@@ -309,7 +313,7 @@ impl LauncherService {
         self.stop_requested.store(false, Ordering::SeqCst);
         let service = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
-            service.run(files_only).await;
+            service.run(mode).await;
         });
         Ok(())
     }
@@ -374,7 +378,7 @@ impl LauncherService {
         });
     }
 
-    async fn run(self: Arc<Self>, files_only: bool) {
+    async fn run(self: Arc<Self>, mode: &'static str) {
         let generation = self.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let token = CancellationToken::new();
         *self
@@ -385,7 +389,7 @@ impl LauncherService {
             token.cancel();
         }
 
-        let outcome = self.prepare_and_spawn(&token, files_only).await;
+        let outcome = self.prepare_and_spawn(&token, mode).await;
         match outcome {
             Ok(None) => {
                 let message = self.get_state().message;
@@ -404,7 +408,7 @@ impl LauncherService {
                 self.stop_requested.store(false, Ordering::SeqCst);
                 self.update(|state| {
                     state.status = LaunchStatus::Error;
-                    state.message = if files_only {
+                    state.message = if !matches!(mode,"play"|"safe") {
                         "Не удалось обновить сборку"
                     } else {
                         "Не удалось запустить игру"
@@ -431,7 +435,7 @@ impl LauncherService {
     async fn prepare_and_spawn(
         self: &Arc<Self>,
         token: &CancellationToken,
-        files_only: bool,
+        mode: &str,
     ) -> Result<Option<Spawned>, Failure> {
         if token.is_cancelled() || self.stop_requested.load(Ordering::SeqCst) {
             return Err(Failure::Stopped);
@@ -478,8 +482,20 @@ impl LauncherService {
             other => other,
         }
         .map_err(|error| backend_failure(error, token, self))?;
-        self.sync_pack(&manifest, token).await?;
-        if files_only {
+        let instance=if mode=="safe"{
+            let isolated=paths.user_data.join("instances").join(format!("safe-{}",uuid::Uuid::new_v4()));
+            tokio::fs::create_dir_all(&isolated).await.map_err(|e|Failure::Message(e.to_string()))?;
+            let mut required=manifest.clone();
+            required.files.retain(|f|!f.optional);
+            let tasks=pack_tasks(&isolated,&required).map_err(Failure::Message)?;
+            download_batch(tasks,4,BatchOptions{cancel:Some(token.clone()),on_progress:None,on_bytes:None})
+                .await.map_err(|e|failure_with(&self.is_stopping(token),e.message))?;
+            isolated
+        }else{
+            if matches!(mode,"play"|"server"){self.sync_pack(&manifest,token).await?;}
+            paths.instance_dir.clone()
+        };
+        if mode=="server" {
             return Ok(None);
         }
         let (config, server_info) =
@@ -520,53 +536,6 @@ impl LauncherService {
                 version.id,
                 version.main_class.as_deref().unwrap_or("")
             ),
-        );
-
-        // 4. Java runtime (auto-downloaded once).
-        self.update(|state| state.message = format!("Проверка Java {java_major}…"));
-        let service = Arc::clone(self);
-        let stage_token = token.clone();
-        let on_stage = Arc::new(move |label: &str| {
-            if stage_token.is_cancelled() {
-                return;
-            }
-            let label = label.to_string();
-            service.update(|state| state.message = label);
-        });
-        let service = Arc::clone(self);
-        let bytes_token = token.clone();
-        let on_bytes = Arc::new(move |received: u64, total: Option<u64>| {
-            if bytes_token.is_cancelled() {
-                return;
-            }
-            service.update(|state| {
-                state.status = LaunchStatus::Downloading;
-                state.progress = Some(LaunchProgress {
-                    label: format!("Загрузка Java {java_major}"),
-                    current: received,
-                    total: total.unwrap_or(0),
-                });
-            });
-        });
-        let java_override = settings.java_path.trim();
-        let java = ensure_java(EnsureJavaOptions {
-            cache_dir: paths.cache_dir.clone(),
-            major: java_major,
-            cancel: Some(token.clone()),
-            on_bytes: Some(on_bytes),
-            on_stage: Some(on_stage),
-            java_path_override: if java_override.is_empty() {
-                None
-            } else {
-                Some(java_override.to_string())
-            },
-        })
-        .await
-        .map_err(|error| failure_with(&self.is_stopping(token), error))?;
-        self.check_stopped(token)?;
-        self.log(
-            LogStream::System,
-            &format!("Java: {} ({})", java.java_path.display(), java.major),
         );
 
         // 5. Libraries and assets.
@@ -660,7 +629,66 @@ impl LauncherService {
             });
         }
 
-        tokio::fs::create_dir_all(&paths.instance_dir)
+        if matches!(mode,"check"|"repair"|"fabric"){
+            if mode=="check"{
+                let selected=crate::pack::choices(paths).await.map_err(Failure::Message)?;
+                let mut pack=manifest.clone();
+                pack.files.retain(|f| !f.path.starts_with("config/") && (!f.optional||selected.contains(&f.path)));
+                tasks.extend(pack_tasks(&paths.instance_dir,&pack).map_err(Failure::Message)?);
+            }
+            if mode=="repair"{self.sync_pack(&manifest,token).await?;}
+            if mode=="fabric"{tasks.retain(|task|task.dest.starts_with(&paths.libraries_dir));}
+            self.maintenance(mode,tasks,token).await?;
+            return Ok(None);
+        }
+        // 4. Java runtime (auto-downloaded once).
+        self.update(|state| state.message = format!("Проверка Java {java_major}…"));
+        let service = Arc::clone(self);
+        let stage_token = token.clone();
+        let on_stage = Arc::new(move |label: &str| {
+            if stage_token.is_cancelled() {
+                return;
+            }
+            let label = label.to_string();
+            service.update(|state| state.message = label);
+        });
+        let service = Arc::clone(self);
+        let bytes_token = token.clone();
+        let on_bytes = Arc::new(move |received: u64, total: Option<u64>| {
+            if bytes_token.is_cancelled() {
+                return;
+            }
+            service.update(|state| {
+                state.status = LaunchStatus::Downloading;
+                state.progress = Some(LaunchProgress {
+                    label: format!("Загрузка Java {java_major}"),
+                    current: received,
+                    total: total.unwrap_or(0),
+                });
+            });
+        });
+        let java_override = settings.java_path.trim();
+        let java = ensure_java(EnsureJavaOptions {
+            cache_dir: paths.cache_dir.clone(),
+            major: java_major,
+            cancel: Some(token.clone()),
+            on_bytes: Some(on_bytes),
+            on_stage: Some(on_stage),
+            java_path_override: if java_override.is_empty() {
+                None
+            } else {
+                Some(java_override.to_string())
+            },
+        })
+        .await
+        .map_err(|error| failure_with(&self.is_stopping(token), error))?;
+        self.check_stopped(token)?;
+        self.log(
+            LogStream::System,
+            &format!("Java: {} ({})", java.java_path.display(), java.major),
+        );
+
+        tokio::fs::create_dir_all(&instance)
             .await
             .map_err(|error| failure_with(&self.is_stopping(token), error.to_string()))?;
         tokio::fs::create_dir_all(&paths.natives_dir)
@@ -763,7 +791,7 @@ impl LauncherService {
         self.check_stopped(token)?;
 
         if server_info.host == crate::pal::HOST && server_info.port == crate::pal::PORT {
-            if let Err(error) = crate::servers::ensure(&paths.instance_dir) {
+            if let Err(error) = crate::servers::ensure(&instance) {
                 self.log(
                     LogStream::System,
                     &format!("Список серверов оставлен без изменений: {error}"),
@@ -801,7 +829,7 @@ impl LauncherService {
             version: version.clone(),
             version_name: version.id.clone(),
             client_jar_version: Some(version_id.clone()),
-            game_dir: paths.instance_dir.clone(),
+            game_dir: instance.clone(),
             assets_dir: paths.assets_dir.clone(),
             libraries_dir: paths.libraries_dir.clone(),
             natives_dir: paths.natives_dir.clone(),
@@ -854,7 +882,7 @@ impl LauncherService {
         let mut command = tokio::process::Command::new(&java.java_path);
         command
             .args(&built.all_args)
-            .current_dir(&paths.instance_dir)
+            .current_dir(&instance)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -913,17 +941,18 @@ impl LauncherService {
     }
 
     async fn supervise(self: &Arc<Self>, mut spawned: Spawned, token: &CancellationToken) {
+        let mut readers=Vec::new();
         if let Some(stdout) = spawned.child.stdout.take() {
             let service = Arc::clone(&self);
-            tauri::async_runtime::spawn(async move {
+            readers.push(tauri::async_runtime::spawn(async move {
                 read_lines(stdout, LogStream::Stdout, service).await;
-            });
+            }));
         }
         if let Some(stderr) = spawned.child.stderr.take() {
             let service = Arc::clone(&self);
-            tauri::async_runtime::spawn(async move {
+            readers.push(tauri::async_runtime::spawn(async move {
                 read_lines(stderr, LogStream::Stderr, service).await;
-            });
+            }));
         }
 
         let pid = spawned.pid;
@@ -950,7 +979,59 @@ impl LauncherService {
             }
         };
         self.child_pid.store(0, Ordering::SeqCst);
+        // Fabric often prints the root cause just before the JVM exits.
+        for reader in readers {
+            let _=tokio::time::timeout(Duration::from_secs(2),reader).await;
+        }
         self.handle_exit(exit_code, spawned.running_since).await;
+    }
+
+    async fn maintenance(&self, mode: &str, tasks: Vec<DownloadTask>, token: &CancellationToken) -> Result<(), Failure> {
+        let total=tasks.len();
+        let mut damaged=0;
+        let mut repaired=0;
+        let mut unchecked=0;
+        let mut fabric=0;
+        for (i,task) in tasks.iter().enumerate(){
+            self.check_stopped(token)?;
+            if i%50==0 {
+                self.update(|s|{
+                    s.message=format!("Проверка файлов · {}/{}",i+1,total);
+                    s.progress=Some(LaunchProgress{label:"Проверка клиента".into(),current:i as u64,total:total as u64});
+                });
+            }
+            let valid=if let Some(hash)=&task.hash {
+                aura_downloader::verify_file(&task.dest,hash,task.size).await
+            } else {
+                unchecked+=1;
+                std::fs::File::open(&task.dest).ok().and_then(|f|zip::ZipArchive::new(f).ok()).is_some_and(|z| !z.is_empty())
+            };
+            let loader=task.dest.starts_with(&self.state.paths.libraries_dir) &&
+                (task.url.starts_with("https://maven.fabricmc.net/") || task.dest.starts_with(self.state.paths.libraries_dir.join("net/fabricmc")));
+            if !valid {damaged+=1;self.log(LogStream::System,&format!("Отсутствует или повреждён файл: {}",task.dest.file_name().unwrap_or_default().to_string_lossy()));}
+            if (mode=="repair" && (!valid || task.hash.is_none())) || (mode=="fabric" && loader) {
+                let mut fresh=task.clone();
+                fresh.dest=task.dest.with_extension(format!("{}.part",uuid::Uuid::new_v4()));
+                let options=aura_downloader::DownloadOptions{cancel:Some(token.clone()),..Default::default()};
+                aura_downloader::download_file(&fresh,&options).await.map_err(|e|failure_with(&self.is_stopping(token),e.to_string()))?;
+                if task.hash.is_none() && !std::fs::File::open(&fresh.dest).ok().and_then(|f|zip::ZipArchive::new(f).ok()).is_some_and(|z|!z.is_empty()){
+                    let _=tokio::fs::remove_file(&fresh.dest).await;
+                    return Err(Failure::Message("Загружен повреждённый архив библиотеки".into()))
+                }
+                tokio::fs::rename(&fresh.dest,&task.dest).await.map_err(|e|Failure::Message(e.to_string()))?;
+                if loader{fabric+=1;}
+                if !valid {repaired+=1;}
+            }
+        }
+        if mode=="fabric" && fabric==0 {return Err(Failure::Message("Библиотеки Fabric не найдены в профиле".into()))}
+        let result=match mode{
+            "fabric"=>format!("Fabric переустановлен · библиотек: {fabric}"),
+            "repair"=>format!("Проверено: {total} · восстановлено: {repaired} · обновлено библиотек без хеша: {unchecked}"),
+            _=>format!("Проверено: {total} · требуют восстановления: {damaged} · без эталонного хеша: {unchecked}"),
+        };
+        self.log(LogStream::System,&result);
+        self.update(|s|s.message=result);
+        Ok(())
     }
 
     async fn sync_pack(
@@ -972,6 +1053,20 @@ impl LauncherService {
                 let known=prior.as_ref().is_some_and(|p|p.files.contains(&file.path));
                 let actual=crate::pack::fingerprint(&task.dest);
                 if !known && actual==file.sha1 {continue;}
+                // A formerly managed name can now hold the user's own replacement.
+                // Keep its bytes even if a subsequent repair or download fails.
+                let previous_hash = prior.as_ref().and_then(|p| p.hashes.get(&file.path));
+                if known && actual != file.sha1 && previous_hash != Some(&actual) {
+                    let saved = paths.instance_dir.join(format!(".aura-preserved-{}", uuid::Uuid::new_v4()));
+                    let fail = |e: std::io::Error| Failure::Message(format!("Не удалось сохранить изменённый файл {}: {e}",file.path));
+                    tokio::fs::create_dir(&saved).await.map_err(fail)?;
+                    let copy = saved.join(task.dest.file_name().unwrap_or_default());
+                    tokio::fs::copy(&task.dest, &copy).await.map_err(fail)?;
+                    if actual.is_empty() || crate::pack::fingerprint(&copy) != actual {
+                        return Err(Failure::Message(format!("Копия {} не прошла проверку. Замена отменена.",file.path)));
+                    }
+                    self.log(LogStream::System,&format!("Изменённый файл сохранён: {}",copy.display()));
+                }
                 if !known && actual!=file.sha1 {
                     return Err(Failure::Message(format!("Личный файл совпадает по имени с серверным. Переместите его перед запуском: {}",file.path)));
                 }
@@ -1055,7 +1150,7 @@ impl LauncherService {
             let Ok(target) = pack_path(&self.state.paths.instance_dir, &old) else {
                 continue;
             };
-            if previous.as_ref().and_then(|p|p.hashes.get(&old)).is_some_and(|h|h!=&crate::pack::fingerprint(&target)) {continue;}
+            if !previous.as_ref().and_then(|p|p.hashes.get(&old)).is_some_and(|h|h==&crate::pack::fingerprint(&target)) {continue;}
             match tokio::fs::remove_file(&target).await {
                 Ok(()) => removed.push(old),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1225,6 +1320,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn integrity_does_not_write_and_repair_replaces_only_the_bad_jar() {
+        use tokio::io::AsyncWriteExt;
+        let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let paths=crate::paths::get_paths_in(root.clone(),root.clone());
+        let (settings,session,stats)=crate::state::load_initial_state(&paths);
+        let jar=paths.libraries_dir.join("net/fabricmc/fabric-loader/test.jar");
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        std::fs::write(&jar,b"bad").unwrap();
+        let service=LauncherService::new(Arc::new(AppState::new(paths,settings,session,stats)));
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let task=DownloadTask{url:format!("http://{}/lib",listener.local_addr().unwrap()),dest:jar.clone(),size:Some(3),hash:Some(FileHash{algorithm:HashAlgorithm::Sha1,value:"a9993e364706816aba3e25717850c26c9cd0d89d".into()})};
+        let token=CancellationToken::new();
+        assert!(service.maintenance("check",vec![task.clone()],&token).await.is_ok());
+        assert_eq!(std::fs::read(&jar).unwrap(),b"bad");
+        let server=tokio::spawn(async move{
+            for _ in 0..2 {
+                let (mut peer,_)=listener.accept().await.unwrap();
+                let mut reader=tokio::io::BufReader::new(&mut peer);
+                let mut line=String::new();
+                while reader.read_line(&mut line).await.unwrap()>2{line.clear()}
+                peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc").await.unwrap();
+            }
+        });
+        assert!(service.maintenance("repair",vec![task.clone()],&token).await.is_ok());
+        assert_eq!(std::fs::read(&jar).unwrap(),b"abc");
+        assert!(service.maintenance("fabric",vec![task],&token).await.is_ok());
+        tokio::time::timeout(Duration::from_secs(5),server).await.unwrap().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
     async fn syncs_both_folders_repairs_and_preserves_personal_files() {
         use tokio::io::AsyncWriteExt;
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -1267,6 +1392,9 @@ mod tests {
         std::fs::write(dir.join("mods/test.jar"), b"bad").unwrap();
         assert!(service.sync_pack(&m, &token).await.is_ok());
         server.await.unwrap();
+        let saved=std::fs::read_dir(&dir).unwrap().flatten()
+            .find(|f| f.file_name().to_string_lossy().starts_with(".aura-preserved-")).unwrap();
+        assert_eq!(std::fs::read(saved.path().join("test.jar")).unwrap(),b"bad");
         assert_eq!(std::fs::read(dir.join("mods/test.jar")).unwrap(), b"abc");
         assert_eq!(
             std::fs::read(dir.join("resourcepacks/test.zip")).unwrap(),

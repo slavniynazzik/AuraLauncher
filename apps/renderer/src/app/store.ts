@@ -1,3 +1,4 @@
+import { diagnose } from './diagnosis'
 import {recommendations} from './library'
 import { reactive } from 'vue';
 import { listen } from '@tauri-apps/api/event';
@@ -143,6 +144,11 @@ export async function initApp(): Promise<void> {
   }
 
   aura.onLaunchEvent((launch) => {
+    if(launch.status==='preparing' && !isBusy(state.launch))state.logs=[]
+    if(launch.status==='error'){
+      const issue=diagnose(state.logs.map(l=>l.line).join('\n')+'\n'+(launch.error||''))
+      if(issue.category!=='unknown')launch={...launch,error:issue.title+' · '+issue.message}
+    }
     state.launch = launch;
   });
   aura.onLog((line) => {

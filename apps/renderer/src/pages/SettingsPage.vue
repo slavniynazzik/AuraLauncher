@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecoveryCenter from '../components/RecoveryCenter.vue'
 import { computed, reactive, ref, watch } from 'vue';
 import type { Settings } from '@aura/shared';
 import AuraIcon from '../components/AuraIcon.vue';
@@ -90,6 +91,7 @@ async function doLogout(): Promise<void> {
       <h1>Параметры лаунчера</h1>
       <p>Память, Java и подключение к API. Всё сохраняется локально на этом компьютере.</p>
     </header>
+    <RecoveryCenter/>
 
     <div class="settings-grid">
       <div class="column">

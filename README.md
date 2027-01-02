@@ -8,7 +8,7 @@
 
 **AuraLauncher** — лаунчер сервера AuraCraft для Windows x64. Он готовит Minecraft 26.3 с Fabric, загружает моды и ресурспаки и добавляет AuraCraft в список серверов. На главной видны новости, онлайн и игровая статистика.
 
-**[Установщик Windows x64](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.9.0/AuraLauncher_1.9.0_x64-setup.exe)** · [Portable ZIP](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.9.0/AuraLauncher-1.9.0-x64-portable.zip) · [Релиз 1.9.0](https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.9.0) · [История изменений](CHANGELOG.md)
+**[Установщик Windows x64](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.9.1/AuraLauncher_1.9.1_x64-setup.exe)** · [Portable ZIP](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.9.1/AuraLauncher-1.9.1-x64-portable.zip) · [Релиз 1.9.1](https://github.com/slavniynazzik/AuraLauncher/releases/tag/v1.9.1) · [История изменений](CHANGELOG.md)
 
 ## Установка
 
@@ -18,7 +18,13 @@
 
 Если после перезапуска сервера появилась форма входа, используйте прежние ник и пароль. Новый код не нужен. При недоступности API проверьте состояние сервера у администратора. Журнал запуска находится в разделе загрузок.
 
-## Моя сборка · 1.9.0
+## Диагностика и восстановление
+
+В настройках откройте [Центр восстановления](docs/recovery.md), чтобы проверить файлы, восстановить клиент или запустить игру без личных модов. При сбое лаунчер предложит действия по сообщениям Minecraft и Fabric.
+
+AuraBridge 1.9.1 запоминает вход на срок до семи суток. Для автовхода PAL используйте кнопку «Играть». При прямом подключении действуют правила авторизации сервера.
+
+## Моя сборка · 1.9.1
 
 В боковой панели нажмите на куб. Во вкладке «Мои файлы» можно включить необязательные компоненты, добавить свои JAR или ZIP до 64 МиБ, временно отключить файл или убрать его в папку `.aura-removed` экземпляра. Выбор сохраняется на этом компьютере. Обязательные серверные файлы заблокированы от изменений в меню.
 
@@ -49,7 +55,7 @@
 
 Чтобы пригласить игрока, откройте «Админ-панель → Белый список и регистрация», введите ник и нажмите «Добавить и выдать код». Скопируйте одноразовый код и передайте его лично владельцу ника. Срок действия — 15 минут.
 
-Игрокам нужен только лаунчер. Для работы админки требуется [AuraBridge 1.9.0](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.9.0/AuraBridge-1.9.0.jar) на Paper 26.3 с Java 25. Требуется установленный PAL 0.1.3. [Инструкция для администратора](server-plugin/README.md) описывает HTTPS, регистрацию и интеграцию с PAL 0.1.3.
+Игрокам нужен только лаунчер. Для работы админки требуется [AuraBridge 1.9.1](https://github.com/slavniynazzik/AuraLauncher/releases/download/v1.9.1/AuraBridge-1.9.1.jar) на Paper 26.3 с Java 25. Требуется установленный PAL 0.1.3. [Инструкция для администратора](server-plugin/README.md) описывает HTTPS, регистрацию и интеграцию с PAL 0.1.3.
 
 Лаунчер поставляется с публичным сертификатом AuraCraft. Для своего сервера замените адреса и сертификат при сборке. Закрытый ключ и пароль должны оставаться на сервере.
 
@@ -101,7 +107,7 @@ pnpm test           # Vitest: zod-схемы и адаптер AuraBridge
 cargo test --workspace   # Rust-тесты (крейты + ядро лаунчера)
 ```
 
-`pnpm build` / `pnpm package` кладут установщик в `target/x86_64-pc-windows-msvc/release/bundle/nsis/AuraLauncher_1.9.0_x64-setup.exe` (при сборке через портативный `cargo-xwin`; при нативном тулчейне — `target/release/bundle/nsis/`).
+`pnpm build` / `pnpm package` кладут установщик в `target/x86_64-pc-windows-msvc/release/bundle/nsis/AuraLauncher_1.9.1_x64-setup.exe` (при сборке через портативный `cargo-xwin`; при нативном тулчейне — `target/release/bundle/nsis/`).
 
 Если `cargo-xwin` используется в окружении без MSVC, тесты собираются командой `cargo xwin test --workspace --no-run --target x86_64-pc-windows-msvc`; готовые test-exe из `target/x86_64-pc-windows-msvc/debug/` запускаются напрямую (запуск через wine-раннер cargo-xwin на Windows не работает).
 

@@ -93,7 +93,7 @@ public class Smoke {
         catch(IllegalArgumentException expected) {}
         fake.password="Ab3xY7";
         b.addProperty("password",fake.password);
-        api.auth("POST /v1/auth/register",b,authIp);
+        var initial=Api.JSON.toJsonTree(api.auth("POST /v1/auth/register",b,authIp)).getAsJsonObject();
         denied(()->api.auth("POST /v1/auth/register",b,authIp));
         if(Files.readString(api.path("Player123")).contains(Api.field(b,"password"))) throw new AssertionError();
         try {
@@ -114,7 +114,7 @@ public class Smoke {
                 socket.setSoTimeout(5000);
                 socket.getOutputStream().write("GET /v1/launcher/config HTTP/1.1\r\nHost: 1.msk.game.apexnodes.xyz\r\nConnection: close\r\n\r\n".getBytes());
                 if(!new String(socket.getInputStream().readAllBytes()).contains("200 OK")) throw new AssertionError();
-            var bearer=api.sessions.keySet().iterator().next();
+            var bearer=Api.field(initial,"accessToken");
             var changes=new ArrayList<String>();
             api.changeWhitelist=(token,name,add)->{ changes.add(name+":"+add);return Map.of("entries",List.of(),"enabled",true); };
             request(api,tls,bearer,"POST /v1/admin/whitelist","{\"name\":\"TestUser\"}",401);
@@ -170,6 +170,32 @@ public class Smoke {
             System.out.println("PASS HTTPS, whitelist routing and admin authorization");
             }
         } finally { api.stop(); }
+        String initialKey=Api.field(initial,"accessToken");
+        var firstSession=api.session(initialKey);
+        long remaining=firstSession.expires()-System.currentTimeMillis();
+        if(remaining>Api.WEEK||remaining<Api.WEEK-300000||firstSession.expires()-firstSession.accessUntil()!=Api.WEEK-Api.HOUR)
+            throw new AssertionError("Session duration");
+        String rawSession=Files.readString(root.resolve("sessions.json"));
+        for(String secret:List.of(initialKey,Api.field(initial,"refreshToken"),fake.password))
+            if(rawSession.contains(secret))throw new AssertionError("Secret in session file");
+        var reboot=new Api(root);reboot.allowed=api.allowed;reboot.identity=fake;
+        if(!firstSession.equals(reboot.session(initialKey)))throw new AssertionError("Session not restored");
+        var nearEnd=new Api.Session(firstSession.name(),firstSession.uuid(),firstSession.refresh(),
+            System.currentTimeMillis()+90000,System.currentTimeMillis()-1000,firstSession.version());
+        reboot.sessions.put(Api.fingerprint(initialKey),nearEnd);
+        denied(()->reboot.api("POST /v1/library",initialKey,new JsonObject()));
+        var rotated=Api.JSON.toJsonTree(reboot.api("POST /v1/auth/refresh","",initial)).getAsJsonObject();
+        var last=Api.field(rotated,"accessToken");
+        var restarted=new Api(root);restarted.allowed=api.allowed;restarted.identity=fake;
+        var finalSession=restarted.session(last);
+        if(finalSession.expires()!=nearEnd.expires()||finalSession.accessUntil()!=nearEnd.expires())throw new AssertionError("Sliding expiration");
+        denied(()->restarted.api("POST /v1/auth/refresh","",initial));
+        restarted.api("POST /v1/auth/logout",last,new JsonObject());
+        if(new Api(root).session(last)!=null)throw new AssertionError("Logout not persisted");
+        var expired=new Api.Session(firstSession.name(),firstSession.uuid(),firstSession.refresh(),1,1,firstSession.version());
+        restarted.sessions.put(Api.fingerprint(initialKey),expired);
+        denied(()->restarted.api("POST /v1/auth/refresh","",initial));
+        System.out.println("PASS 7 day deadline, short access, restart, rotation, expiry and logout");
         var later=new Api(root); later.allowed=api.allowed; later.identity=fake;
         var bad=b.deepCopy(); bad.addProperty("password","anotherpass");
         denied(()->later.auth("POST /v1/auth/login",bad,authIp));
@@ -321,7 +347,7 @@ public class Smoke {
         recoveryApi.allowed=Map.of("Player123",uid,"AdminTest",adminId);
         recoveryApi.admins=Set.of(adminId,uid);
         recoveryApi.write(new Api.Account("AdminTest",adminId,null,null,"","classic"));
-        recoveryApi.sessions.put("testAdmin",new Api.Session("AdminTest","unused",System.currentTimeMillis()+86400000L,fake.password));
+        recoveryApi.sessions.put(Api.fingerprint("testAdmin"),new Api.Session("AdminTest",adminId,"unused",System.currentTimeMillis()+Api.WEEK,System.currentTimeMillis()+Api.HOUR,Api.fingerprint(fake.password)));
         var targetReset=new Api.PlayerRequest("reset","Player123",uid,0);
         targetReset.checkTarget(true,false,true);
         denied(()->recoveryApi.recovery("testAdmin",new Api.PlayerRequest("reset","AdminTest",adminId,0),fake.password));

@@ -133,10 +133,10 @@ pub async fn auth_logout(state: State<'_, SharedState>) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn auth_refresh(state: State<'_, SharedState>) -> Result<Option<Profile>, String> {
-    let Some(session) = state.session() else {
+    if state.session().is_none() {
         return Ok(None);
-    };
-    match state.refresh_session(Some(&session.access_token)).await {
+    }
+    match state.ensure_session_fresh().await {
         Ok(next) => Ok(Some(next.profile)),
         Err(_) if state.session().is_none() => Ok(None),
         Err(message) => Err(message),
